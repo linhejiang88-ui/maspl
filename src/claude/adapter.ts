@@ -1,4 +1,5 @@
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
+import { resolvePermissionMode } from "../config/roles.js";
 import { loadClaudeSdk, type ClaudeSdkModule } from "./sdk-loader.js";
 
 export type ClaudeAgentRunParams = AgentRunParams & {
@@ -256,48 +257,39 @@ function extractResult(message: unknown): string | undefined {
 
 function toAgentName(agent: ClaudeAgentRunParams["agent"]): string {
   switch (agent) {
-    case "orchestrator":
-      return "Orchestrator Agent";
-    case "exec":
-      return "Exec Agent";
-    case "review":
-      return "Review Agent";
+    case "supervisor":
+      return "Supervisor Agent";
+    case "builder":
+      return "Builder Agent";
+    case "critic":
+      return "Critic Agent";
     case "judge":
       return "Judge Agent";
   }
 }
 
 function defaultToolsForAgent(agent: ClaudeAgentRunParams["agent"]): string[] {
-  if (agent === "orchestrator") {
+  if (agent === "supervisor") {
     return [];
   }
-  if (agent === "exec") {
+  if (agent === "builder") {
     return ["Read", "Grep", "Glob", "Bash", "Edit", "MultiEdit", "Write"];
   }
   return ["Read", "Grep", "Glob"];
 }
 
 function allowedToolsForAgent(params: ClaudeAgentRunParams): string[] {
-  const requested = isExecPlanOnly(params)
-    ? ["Read", "Grep", "Glob", "Bash"]
-    : roleFor(params).tools ?? defaultToolsForAgent(params.agent);
+  const requested = roleFor(params).tools ?? defaultToolsForAgent(params.agent);
   const runtimeAllowed = new Set(params.roles.runtime.allowedTools);
   return requested.filter((tool) => runtimeAllowed.has(tool));
 }
 
-function permissionModeForAgent(params: ClaudeAgentRunParams): string | undefined {
-  if (isExecPlanOnly(params)) {
-    return "plan";
-  }
-  return roleFor(params).permissionMode ?? (params.agent === "exec" ? "acceptEdits" : "plan");
+function permissionModeForAgent(params: ClaudeAgentRunParams): string {
+  return resolvePermissionMode(roleFor(params), params.agent);
 }
 
 function roleFor(params: ClaudeAgentRunParams) {
   return params.roles[params.agent];
-}
-
-function isExecPlanOnly(params: ClaudeAgentRunParams): boolean {
-  return params.agent === "exec" && /^\s*PLAN_ONLY\b/i.test(params.taskInstruction ?? params.task);
 }
 
 function normalizeClaudeModel(model: string | undefined): string | undefined {

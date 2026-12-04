@@ -2,9 +2,9 @@
 
 MASPL is a local multi-agent self-play CLI for complex optimization tasks, not only coding tasks. It runs four explicit agents:
 
-- `Orchestrator Agent`: receives the user goal and all agent outputs, then decides which agent runs next and what task it should execute.
-- `Exec Agent`: plans and executes concrete steps in the workspace.
-- `Review Agent`: reviews Exec output and raises risks or objections.
+- `Supervisor Agent`: receives the user goal and all agent outputs, then decides which agent runs next and what task it should execute.
+- `Builder Agent`: plans and executes concrete steps in the workspace.
+- `Critic Agent`: reviews Builder output and raises risks or objections.
 - `Judge Agent`: decides whether the result is `SATISFIED`, `NOT_SATISFIED`, or `NEED_HUMAN`.
 
 Claude and Codex are backend adapters only. They run the selected agent task; they do not own the orchestration logic.
@@ -13,11 +13,11 @@ Claude and Codex are backend adapters only. They run the selected agent task; th
 
 MASPL is for optimization loops that are still mostly stitched together by humans today:
 
-1. Coding workflow: write or modify code with Claude Code, review with Codex, iterate until the result is acceptable.
+1. Coding workflow: write or modify code with Claude Code, critique with Codex, iterate until the result is acceptable.
 2. Prompt iteration workflow: analyze documents, write prompts, run test cases, optimize prompts, and repeat until the prompt meets the target.
 3. Algorithm engineering workflow: search for better CTR-model hyperparameters or feature processing strategies, run experiments, evaluate AUC/F1, and repeat.
 
-The goal is to let agents drive execution, review, judgment, and human interaction, while humans keep final approval and correction authority.
+The goal is to let agents drive execution, critique, judgment, and human interaction, while humans keep final approval and correction authority.
 
 ## Principles
 
@@ -30,11 +30,11 @@ The goal is to let agents drive execution, review, judgment, and human interacti
 MASPL has only two configuration surfaces:
 
 1. Local Codex and Claude Code are installed, authenticated, configured with working LLM access, available on `PATH`, and able to execute successfully.
-2. `agentroles.yaml` defines each agent's prompt, backend, permissions, tools, runtime budget, and review/judge protocol.
+2. `agentroles.yaml` defines each agent's prompt, backend, permissions, tools, runtime budget, and critic/judge protocol.
 
 Backends are local execution adapters. MASPL reuses the local CLI environment, authentication, workspace, and permissions instead of managing a remote agent runtime. Codex is integrated through the [Codex SDK](https://github.com/openai/codex/tree/main/sdk); Claude is integrated through the local Claude Code CLI/SDK environment.
 
-The default roles use Codex for Orchestrator, Exec, and Judge, and Claude for Review. Passing `--backend claude` or `--backend codex` overrides all agent-level backend settings for that run.
+The default roles use Codex for Supervisor, Builder, and Judge, and Claude for Critic. Passing `--backend claude` or `--backend codex` overrides all agent-level backend settings for that run.
 
 ## Install
 
@@ -93,27 +93,29 @@ Useful options:
 
 ```mermaid
 flowchart TD
-  User["User Goal"] --> Orchestrator["Orchestrator Agent"]
-  Orchestrator -->|"NEXT_AGENT: exec\nTASK: implement"| Exec["Exec Agent"]
-  Exec -->|"result, changed files, verification"| Orchestrator
-  Orchestrator -->|"NEXT_AGENT: review\nTASK: review Exec output"| Review["Review Agent"]
-  Review -->|"findings, risks, objections"| Orchestrator
-  Orchestrator -->|"NEXT_AGENT: judge\nTASK: decide satisfaction"| Judge["Judge Agent"]
-  Judge -->|"SATISFIED / NOT_SATISFIED / NEED_HUMAN"| Orchestrator
-  Orchestrator -->|"NEXT_AGENT: human"| Human["Human"]
-  Human -->|"answer"| Orchestrator
-  Orchestrator -->|"NEXT_AGENT: done"| Result["Result Artifact"]
+  User["User Goal"] --> Supervisor["Supervisor Agent"]
+  Supervisor -->|"NEXT_AGENT: builder\nTASK: implement"| Builder["Builder Agent"]
+  Builder -->|"result, changed files, verification"| Supervisor
+  Supervisor -->|"NEXT_AGENT: critic\nTASK: review Builder output"| Critic["Critic Agent"]
+  Critic -->|"findings, risks, objections"| Supervisor
+  Supervisor -->|"NEXT_AGENT: judge\nTASK: decide satisfaction"| Judge["Judge Agent"]
+  Judge -->|"SATISFIED / NOT_SATISFIED / NEED_HUMAN"| Supervisor
+  Supervisor -->|"NEXT_AGENT: human"| Human["Human"]
+  Human -->|"answer"| Supervisor
+  Supervisor -->|"NEXT_AGENT: done"| Result["Result Artifact"]
 ```
 
-The Runtime only parses Orchestrator dispatch:
+The Runtime only parses Supervisor dispatch:
 
 ```text
-NEXT_AGENT: exec | review | judge | human | done
+NEXT_AGENT: builder | critic | judge | human | done
 TASK:
 <task for the selected agent>
 ```
 
 Invalid dispatch is retried once. If it is still invalid, the run fails instead of silently treating the task as complete.
+
+The dispatch prompt the Runtime sends to the Supervisor is a minimal task: step number, user goal, current working directory, MASPL workspace, prior agent outputs, and the return protocol. Role behaviour lives in the `agentroles.yaml` prompts; the Runtime no longer infers an execution mode from task text and ships no "plan first, approve, then execute" gate. When a human decision is needed, the Supervisor routes it through `NEXT_AGENT: human`.
 
 ## Output
 
@@ -138,8 +140,9 @@ The model's final conclusion document is also written to the MASPL artifact work
 ## Notes
 
 - `runtime.allowedTools` is a hard allowlist. Agent role tools are intersected with it before backend execution.
-- Exec is the only role intended to modify the workspace.
-- Human-in-the-Loop uses `NEXT_AGENT: human`; no backend-specific human MCP tool is required.
+- Builder is the only role intended to modify the workspace.
+- Human-in-the-Loop uses `NEXT_AGENT: human`; no backend-specific human MCP tool is required, and the Runtime never injects its own execution-approval question.
+- Judge output must follow the `SATISFIED` / `NOT_SATISFIED` / `NEED_HUMAN` protocol; missing fields are sent back to the Supervisor for re-dispatch.
 - Gateway integrations such as Feishu or Telegram are not part of the MVP.
 
 ## Example

@@ -20,9 +20,9 @@ export type NamedAgentRole = AgentRole & {
 
 export type RolesConfig = {
   version: number;
-  orchestrator: NamedAgentRole;
-  exec: NamedAgentRole;
-  review: NamedAgentRole;
+  supervisor: NamedAgentRole;
+  builder: NamedAgentRole;
+  critic: NamedAgentRole;
   judge: NamedAgentRole;
   runtime: {
     backend: BackendName;

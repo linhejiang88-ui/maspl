@@ -28,7 +28,7 @@ program
   .command("run")
   .description("Run one AI Native self-play session")
   .requiredOption("-t, --task-name <task_name>", "unique task name recorded in the MASPL run")
-  .requiredOption("-g, --goal <goal>", "goal for the Orchestrator Agent")
+  .requiredOption("-g, --goal <goal>", "goal for the Supervisor Agent")
   .option("-r, --roles <path>", "agentroles.yaml path", "agentroles.yaml")
   .option("-b, --backend <backend>", "override all agent backends: claude or codex", parseBackend)
   .option("--max-turns <number>", "override runtime max turns", parsePositiveInt)

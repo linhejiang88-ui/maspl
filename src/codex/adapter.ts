@@ -1,4 +1,5 @@
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
+import { resolvePermissionMode } from "../config/roles.js";
 import { loadCodexSdk, type CodexSdkModule } from "./sdk-loader.js";
 
 export type CodexAgentRunParams = AgentRunParams & {
@@ -308,32 +309,22 @@ function threadOptionsForAgent(
   };
 }
 
-function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "task" | "taskInstruction">): "read-only" | "workspace-write" {
-  if (isExecPlanOnly(params)) {
-    return "read-only";
-  }
-  return params.agent === "exec" || params.agent === "review" ? "workspace-write" : "read-only";
+function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): "read-only" | "workspace-write" {
+  return resolvePermissionMode(params.roles[params.agent], params.agent) === "plan" ? "read-only" : "workspace-write";
 }
 
-function networkAccessForAgent(params: Pick<CodexAgentRunParams, "agent" | "task" | "taskInstruction">): boolean {
-  if (params.agent === "review") {
-    return true;
-  }
-  return params.agent === "exec" && !isExecPlanOnly(params);
-}
-
-function isExecPlanOnly(params: Pick<CodexAgentRunParams, "agent" | "task" | "taskInstruction">): boolean {
-  return params.agent === "exec" && /^\s*PLAN_ONLY\b/i.test(params.taskInstruction ?? params.task);
+function networkAccessForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): boolean {
+  return params.agent === "critic" || sandboxForAgent(params) === "workspace-write";
 }
 
 function toAgentName(agent: CodexAgentRunParams["agent"]): string {
   switch (agent) {
-    case "orchestrator":
-      return "Orchestrator Agent";
-    case "exec":
-      return "Exec Agent";
-    case "review":
-      return "Review Agent";
+    case "supervisor":
+      return "Supervisor Agent";
+    case "builder":
+      return "Builder Agent";
+    case "critic":
+      return "Critic Agent";
     case "judge":
       return "Judge Agent";
   }

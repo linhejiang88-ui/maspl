@@ -1,7 +1,16 @@
 import { readFile } from "node:fs/promises";
 import YAML from "yaml";
 import { z } from "zod";
-import type { RolesConfig } from "../types.js";
+import type { AgentRoleName } from "../backend/types.js";
+import type { AgentRole, PermissionMode, RolesConfig } from "../types.js";
+
+export function resolvePermissionMode(role: AgentRole, agent: AgentRoleName): PermissionMode {
+  return role.permissionMode ?? defaultPermissionModeForAgent(agent);
+}
+
+function defaultPermissionModeForAgent(agent: AgentRoleName): PermissionMode {
+  return agent === "builder" || agent === "critic" ? "acceptEdits" : "plan";
+}
 
 const permissionModeSchema = z.enum([
   "default",
@@ -22,19 +31,19 @@ const agentRoleSchema = z.object({
 
 const rolesConfigSchema = z.object({
   version: z.number().int().positive().default(1),
-  orchestrator: agentRoleSchema
+  supervisor: agentRoleSchema
     .extend({
-      description: z.string().min(1, "orchestrator.description is required")
+      description: z.string().min(1, "supervisor.description is required")
     })
     .optional(),
-  exec: agentRoleSchema
+  builder: agentRoleSchema
     .extend({
-      description: z.string().min(1, "exec.description is required")
+      description: z.string().min(1, "builder.description is required")
     })
     .optional(),
-  review: agentRoleSchema
+  critic: agentRoleSchema
     .extend({
-      description: z.string().min(1, "review.description is required")
+      description: z.string().min(1, "critic.description is required")
     })
     .optional(),
   judge: agentRoleSchema
@@ -108,24 +117,24 @@ export function parseRolesConfig(raw: string, source = "agentroles.yaml"): Roles
 type ParsedRolesConfig = z.infer<typeof rolesConfigSchema>;
 
 function normalizeRolesConfig(config: ParsedRolesConfig, source: string): RolesConfig {
-  const orchestrator =
-    config.orchestrator ??
+  const supervisor =
+    config.supervisor ??
     (config.main
       ? {
           ...config.main,
-          description: "Dispatches work across Exec, Review, Judge, and Human."
+          description: "Dispatches work across Builder, Critic, Judge, and Human."
         }
       : undefined);
-  const exec =
-    config.exec ??
+  const builder =
+    config.builder ??
     (config.main
       ? {
           ...config.main,
           description: "Executes the assigned task and produces artifacts."
         }
       : undefined);
-  const review =
-    config.review ??
+  const critic =
+    config.critic ??
     (config.reviewer
       ? {
           ...config.reviewer,
@@ -137,9 +146,9 @@ function normalizeRolesConfig(config: ParsedRolesConfig, source: string): RolesC
     (config.reviewer
       ? {
           ...config.reviewer,
-          description: "Judges whether Exec output satisfies the goal given Review feedback.",
+          description: "Judges whether Builder output satisfies the goal given Critic feedback.",
           prompt:
-            `You are the Judge Agent. Compare the goal, Exec output, and Review feedback. Decide exactly one:
+            `You are the Judge Agent. Compare the goal, Builder output, and Critic feedback. Decide exactly one:
 SATISFIED
 Reason: <non-empty reason>
 
@@ -148,7 +157,7 @@ OR
 NOT_SATISFIED
 Reason: <why the goal or plan is not satisfied>
 Modification direction: <what must change and why>
-Instruction to Orchestrator: <specific next instruction>
+Instruction to Supervisor: <specific next instruction>
 
 OR
 
@@ -159,14 +168,14 @@ Options:
 1. <option and impact>
 2. <option and impact>
 Default if blank: <default assumption>
-Instruction to Orchestrator: Ask the human before continuing.`
+Instruction to Supervisor: Ask the human before continuing.`
         }
       : undefined);
 
   const missing = [
-    ["orchestrator", orchestrator],
-    ["exec", exec],
-    ["review", review],
+    ["supervisor", supervisor],
+    ["builder", builder],
+    ["critic", critic],
     ["judge", judge]
   ]
     .filter(([, value]) => !value)
@@ -178,9 +187,9 @@ Instruction to Orchestrator: Ask the human before continuing.`
 
   return {
     version: config.version,
-    orchestrator: withDefaultBackend(orchestrator!, "codex"),
-    exec: withDefaultBackend(exec!, "codex"),
-    review: withDefaultBackend(review!, "claude"),
+    supervisor: withDefaultBackend(supervisor!, "codex"),
+    builder: withDefaultBackend(builder!, "codex"),
+    critic: withDefaultBackend(critic!, "claude"),
     judge: withDefaultBackend(judge!, "codex"),
     runtime: config.runtime
   };

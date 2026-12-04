@@ -421,12 +421,12 @@ function sanitizeInline(value: string): string {
 
 function toAgentDisplayName(agent: string): string {
   switch (agent) {
-    case "orchestrator":
-      return "Orchestrator Agent";
-    case "exec":
-      return "Exec Agent";
-    case "review":
-      return "Review Agent";
+    case "supervisor":
+      return "Supervisor Agent";
+    case "builder":
+      return "Builder Agent";
+    case "critic":
+      return "Critic Agent";
     case "judge":
       return "Judge Agent";
     default:

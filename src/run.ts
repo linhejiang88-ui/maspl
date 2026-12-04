@@ -35,9 +35,9 @@ export async function runMaspl(options: RunOptions): Promise<RunResult> {
     taskName,
     backendOverride: options.backend,
     agentBackends: {
-      orchestrator: options.backend ?? roles.orchestrator.backend,
-      exec: options.backend ?? roles.exec.backend,
-      review: options.backend ?? roles.review.backend,
+      supervisor: options.backend ?? roles.supervisor.backend,
+      builder: options.backend ?? roles.builder.backend,
+      critic: options.backend ?? roles.critic.backend,
       judge: options.backend ?? roles.judge.backend
     },
     workspace,

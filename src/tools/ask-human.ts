@@ -14,7 +14,6 @@ export type HumanQuestionBlock = {
 };
 
 const customAnswerValue = "__MASPL_CUSTOM_ANSWER__";
-const planExecutionApprovalMarker = "Confirm whether runtime should execute the approved plan.";
 
 export function createCliAskHuman(): AskHuman {
   return async (question: string) => {
@@ -29,7 +28,7 @@ export function createCliAskHuman(): AskHuman {
       const answer = await select({
         message: stripOptions(question),
         options,
-        initialValue: initialSelectValue(question, options),
+        initialValue: "",
         maxItems: options.length
       });
       if (isCancel(answer)) {
@@ -89,8 +88,8 @@ export function createLoggedAskHuman(params: {
       agent: "Human",
       phase: "input",
       status: "started",
-      summary: "Orchestrator Agent asked the human for input.",
-      fromAgent: "Orchestrator Agent",
+      summary: "Supervisor Agent asked the human for input.",
+      fromAgent: "Supervisor Agent",
       toAgent: "Human",
       input: question
     });
@@ -103,7 +102,7 @@ export function createLoggedAskHuman(params: {
       status: "completed",
       summary: "Human answered the agent question.",
       fromAgent: "Human",
-      toAgent: "Orchestrator Agent",
+      toAgent: "Supervisor Agent",
       input: question,
       output: answer
     });
@@ -130,18 +129,6 @@ export function formatHumanPrompt(question: string): { text: string; options: st
 export function buildSelectChoices(question: string): SelectChoice[] {
   const options = extractOptions(question);
   if (options.length === 0) return [];
-  if (isPlanExecutionApprovalQuestion(question)) {
-    return [
-      ...options.map((option) => ({
-        value: option,
-        label: option
-      })),
-      {
-        value: customAnswerValue,
-        label: "Other / custom answer"
-      }
-    ];
-  }
   return [
     {
       value: "",
@@ -156,13 +143,6 @@ export function buildSelectChoices(question: string): SelectChoice[] {
       label: "Other / custom answer"
     }
   ];
-}
-
-function initialSelectValue(question: string, options: SelectChoice[]): string {
-  if (isPlanExecutionApprovalQuestion(question)) {
-    return options[0]?.value ?? "";
-  }
-  return "";
 }
 
 export function parseHumanQuestionBlocks(question: string): HumanQuestionBlock[] {
@@ -216,42 +196,19 @@ function formatBlockAnswer(block: HumanQuestionBlock, answer: string): string {
 }
 
 function extractOptions(question: string): string[] {
-  const lines = optionScopeLines(question);
-  return lines
+  return question
+    .split(/\r?\n/)
     .map((line) => line.match(/^\s*(?:[-*]|\d+[.)])\s+(.+?)\s*$/)?.[1])
     .filter((value): value is string => Boolean(value))
     .filter((value) => value.length <= 120);
 }
 
 function stripOptions(question: string): string {
-  const lines = question.split(/\r?\n/);
-  const optionStart = optionScopeStartIndex(lines);
-  return lines
-    .filter((line, index) => {
-      if (index < optionStart) return true;
-      if (/^\s*(?:[-*]|\d+[.)])\s+(.+?)\s*$/.test(line)) return false;
-      return !/^\s*Default if blank\s*[:：]/i.test(line);
-    })
+  return question
+    .split(/\r?\n/)
+    .filter((line) => !isOptionLine(line) && !/^\s*Default if blank\s*[:：]/i.test(line))
     .join("\n")
     .trim();
-}
-
-function optionScopeLines(question: string): string[] {
-  const lines = question.split(/\r?\n/);
-  return lines.slice(optionScopeStartIndex(lines));
-}
-
-function optionScopeStartIndex(lines: string[]): number {
-  const markerIndex = lines.findIndex((line) => isPlanExecutionApprovalMarker(line.trim()));
-  return markerIndex >= 0 ? markerIndex + 1 : 0;
-}
-
-function isPlanExecutionApprovalQuestion(question: string): boolean {
-  return question.includes("Approved PLAN_ONLY output:") && question.split(/\r?\n/).some((line) => isPlanExecutionApprovalMarker(line.trim()));
-}
-
-function isPlanExecutionApprovalMarker(line: string): boolean {
-  return line === planExecutionApprovalMarker || /确认.*执行.*approved plan|是否批准.*执行|是否.*开始执行/.test(line);
 }
 
 function isOptionLine(line: string): boolean {

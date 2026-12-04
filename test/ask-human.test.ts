@@ -45,7 +45,7 @@ describe("createLoggedAskHuman", () => {
       { kind: "Human Answer", value: { question: "Proceed?", answer: "yes" } }
     ]);
     expect(traces).toHaveLength(2);
-    expect(JSON.stringify(traces)).toContain("Orchestrator Agent");
+    expect(JSON.stringify(traces)).toContain("Supervisor Agent");
     expect(JSON.stringify(traces)).toContain("Human");
   });
 
@@ -75,7 +75,7 @@ describe("createLoggedAskHuman", () => {
   });
 
   it("parses multi-question clarification blocks with per-question defaults", () => {
-    const blocks = parseHumanQuestionBlocks(`Exec Agent 返回 CLARIFICATION_BLOCKED，需要确认调研边界。
+    const blocks = parseHumanQuestionBlocks(`Builder Agent 返回 CLARIFICATION_BLOCKED，需要确认调研边界。
 1. 调研结果给谁用？
 1. 教研/课程设计人员：重点放课程标准、知识体系、教学设计、评估方式。
 2. 家长/学生辅导：重点放学习难点、练习资源、提分路径。
@@ -132,49 +132,31 @@ Default if blank：3`);
     });
   });
 
-  it("shows all plan approval choices without treating plan numbering as options", async () => {
-    mockedSelect.mockResolvedValueOnce("Do not execute - stop after the approved plan.");
+  it("keeps the unified option path for Supervisor execution questions", async () => {
+    mockedSelect.mockResolvedValueOnce("Do not execute - stop after the approved scope.");
 
     const askHuman = createCliAskHuman();
 
     await expect(
-      askHuman(`Judge returned SATISFIED for PLAN_ONLY version 1. Review the approved plan below before choosing whether to execute it.
+      askHuman(`Builder 已实现，是否继续跑全量 eval？
 
-Approved PLAN_ONLY output:
-1. Inspect the project.
-2. Write the report.
-
-Confirm whether runtime should execute the approved plan.
-1. Approve execution - continue with EXECUTE_APPROVED_PLAN.
-2. Do not execute - stop after the approved plan.
-3. Modify plan/scope - return to PLAN_ONLY with human feedback.
-Default if blank: Approve execution.`)
-    ).resolves.toBe("Do not execute - stop after the approved plan.");
+1. Do not execute - stop after the approved scope.
+2. Run the full eval now.
+Default if blank: 2`)
+    ).resolves.toBe("Do not execute - stop after the approved scope.");
 
     expect(mockedSelect).toHaveBeenCalledWith({
-      message: `Judge returned SATISFIED for PLAN_ONLY version 1. Review the approved plan below before choosing whether to execute it.
-
-Approved PLAN_ONLY output:
-1. Inspect the project.
-2. Write the report.
-
-Confirm whether runtime should execute the approved plan.`,
+      message: "Builder 已实现，是否继续跑全量 eval？",
       options: [
+        { value: "", label: "Use default / leave blank" },
         {
-          value: "Approve execution - continue with EXECUTE_APPROVED_PLAN.",
-          label: "Approve execution - continue with EXECUTE_APPROVED_PLAN."
+          value: "Do not execute - stop after the approved scope.",
+          label: "Do not execute - stop after the approved scope."
         },
-        {
-          value: "Do not execute - stop after the approved plan.",
-          label: "Do not execute - stop after the approved plan."
-        },
-        {
-          value: "Modify plan/scope - return to PLAN_ONLY with human feedback.",
-          label: "Modify plan/scope - return to PLAN_ONLY with human feedback."
-        },
+        { value: "Run the full eval now.", label: "Run the full eval now." },
         { value: "__MASPL_CUSTOM_ANSWER__", label: "Other / custom answer" }
       ],
-      initialValue: "Approve execution - continue with EXECUTE_APPROVED_PLAN.",
+      initialValue: "",
       maxItems: 4
     });
   });
@@ -187,7 +169,7 @@ Confirm whether runtime should execute the approved plan.`,
     const askHuman = createCliAskHuman();
 
     await expect(
-      askHuman(`Exec Agent 返回 CLARIFICATION_BLOCKED，需要确认调研边界。
+      askHuman(`Builder Agent 返回 CLARIFICATION_BLOCKED，需要确认调研边界。
 1. 调研结果给谁用？
 1. 教研/课程设计人员：重点放课程标准、知识体系、教学设计、评估方式。
 2. 家长/学生辅导：重点放学习难点、练习资源、提分路径。

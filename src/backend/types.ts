@@ -1,7 +1,7 @@
 import type { SessionLog } from "../logging/session-log.js";
 import type { RolesConfig } from "../types.js";
 
-export type AgentRoleName = "orchestrator" | "exec" | "review" | "judge";
+export type AgentRoleName = "supervisor" | "builder" | "critic" | "judge";
 
 export type AgentRunParams = {
   agent: AgentRoleName;

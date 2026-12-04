@@ -25,24 +25,24 @@ describe("createSessionLog", () => {
 
     await log.appendEvent("SDK Message", { type: "result" });
     const generatedSession = await log.registerAgentSession({
-      agent: "exec",
+      agent: "builder",
       backend: "codex"
     });
     const backendSession = await log.registerAgentSession({
-      agent: "review",
+      agent: "critic",
       backend: "claude",
-      sessionId: "claude-review-session"
+      sessionId: "claude-critic-session"
     });
     await log.writeResult("created app.js\n\nRun with `node app.js`.");
     await log.appendTrace({
-      agent: "Orchestrator Agent",
+      agent: "Supervisor Agent",
       phase: "handoff",
       status: "completed",
-      summary: "Orchestrator delegated exec output to Review Agent.",
-      fromAgent: "Orchestrator Agent",
-      toAgent: "Review Agent",
+      summary: "Supervisor delegated builder output to Critic Agent.",
+      fromAgent: "Supervisor Agent",
+      toAgent: "Critic Agent",
       input: `head-${"x".repeat(4_000)}-tail`,
-      output: "review done\n```ts\nconst ok = true;\n```"
+      output: "critic done\n```ts\nconst ok = true;\n```"
     });
 
     const content = await readFile(log.path, "utf8");
@@ -51,11 +51,11 @@ describe("createSessionLog", () => {
     expect(content).toContain("Agent Session Registered");
     expect(content).toContain("Result Artifact");
     expect(content).toContain('"type": "result"');
-    expect(content).toContain("Orchestrator Agent handoff");
-    expect(content).toContain("Orchestrator Agent -> Review Agent");
+    expect(content).toContain("Supervisor Agent handoff");
+    expect(content).toContain("Supervisor Agent -> Critic Agent");
     expect(content).toContain("- [");
-    expect(content).toContain("]-[Orchestrator Agent]-[handoff]-[Orchestrator Agent -> Review Agent]");
-    expect(content).toMatch(/- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00\]-\[Orchestrator Agent\]/);
+    expect(content).toContain("]-[Supervisor Agent]-[handoff]-[Supervisor Agent -> Critic Agent]");
+    expect(content).toMatch(/- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00\]-\[Supervisor Agent\]/);
     expect(content).not.toMatch(/- \[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/);
     expect(content).not.toMatch(/- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z\]/);
     expect(content).toMatch(/- time: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00/);
@@ -80,10 +80,10 @@ describe("createSessionLog", () => {
     expect(result).toContain(".maspl/runs/test-run/result.md");
 
     const agentSessions = JSON.parse(await readFile(log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.exec.sessionId).toBe(generatedSession.sessionId);
-    expect(agentSessions.agents.exec.source).toBe("generated");
-    expect(agentSessions.agents.review.sessionId).toBe(backendSession.sessionId);
-    expect(agentSessions.agents.review.source).toBe("backend");
+    expect(agentSessions.agents.builder.sessionId).toBe(generatedSession.sessionId);
+    expect(agentSessions.agents.builder.source).toBe("generated");
+    expect(agentSessions.agents.critic.sessionId).toBe(backendSession.sessionId);
+    expect(agentSessions.agents.critic.source).toBe("backend");
   });
 
   it("prints backend session ids once and suppresses generated placeholders", async () => {
@@ -98,28 +98,28 @@ describe("createSessionLog", () => {
 
     try {
       await log.registerAgentSession({
-        agent: "review",
+        agent: "critic",
         backend: "claude"
       });
       await log.registerAgentSession({
-        agent: "review",
+        agent: "critic",
         backend: "claude",
-        sessionId: "real-review-session"
+        sessionId: "real-critic-session"
       });
       await log.registerAgentSession({
-        agent: "review",
+        agent: "critic",
         backend: "claude",
-        sessionId: "real-review-session"
+        sessionId: "real-critic-session"
       });
       sessionLines = consoleLog.mock.calls
         .map((call) => String(call[0]))
-        .filter((line) => line.includes("]-[Review Agent]-[session]-["));
+        .filter((line) => line.includes("]-[Critic Agent]-[session]-["));
     } finally {
       consoleLog.mockRestore();
     }
 
-    expect(sessionLines).toEqual([expect.stringContaining("real-review-session")]);
-    expect(sessionLines[0]).not.toContain("maspl-session-print-test-review");
+    expect(sessionLines).toEqual([expect.stringContaining("real-critic-session")]);
+    expect(sessionLines[0]).not.toContain("maspl-session-print-test-critic");
   });
 
   it("suppresses noisy SDK lifecycle progress in realtime output", async () => {
@@ -134,7 +134,7 @@ describe("createSessionLog", () => {
 
     try {
       await log.appendTrace({
-        agent: "Exec Agent",
+        agent: "Builder Agent",
         phase: "progress",
         status: "running",
         summary: "Codex turn started."
@@ -146,10 +146,10 @@ describe("createSessionLog", () => {
         summary: "Claude system event: init"
       });
       await log.appendTrace({
-        agent: "Exec Agent",
+        agent: "Builder Agent",
         phase: "output",
         status: "completed",
-        summary: "Exec produced output.",
+        summary: "Builder produced output.",
         output: "done"
       });
       lines = consoleLog.mock.calls.map((call) => String(call[0]));
@@ -158,7 +158,7 @@ describe("createSessionLog", () => {
     }
 
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("]-[Exec Agent]-[output]-[done]");
+    expect(lines[0]).toContain("]-[Builder Agent]-[output]-[done]");
 
     const content = await readFile(log.path, "utf8");
     expect(content).toContain("Codex turn started.");
@@ -180,8 +180,8 @@ describe("createSessionLog", () => {
         agent: "Runtime",
         phase: "error",
         status: "failed",
-        summary: "Runtime blocked EXECUTE_APPROVED_PLAN. Human approval is required after Judge SATISFIED.",
-        input: "EXECUTE_APPROVED_PLAN: run"
+        summary: "Runtime blocked Judge approval because Judge output did not satisfy the required protocol.",
+        input: "Judge the reviewed result"
       });
       lines = consoleLog.mock.calls.map((call) => String(call[0]));
     } finally {
@@ -190,14 +190,14 @@ describe("createSessionLog", () => {
 
     expect(lines).toEqual([
       expect.stringContaining(
-        "]-[Runtime]-[error]-[Runtime blocked EXECUTE_APPROVED_PLAN. Human approval is required after Judge SATISFIED.]"
+        "]-[Runtime]-[error]-[Runtime blocked Judge approval because Judge output did not satisfy the required protocol.]"
       )
     ]);
     expect(lines[0]).toMatch(/^\- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00\]/);
 
     const content = await readFile(log.path, "utf8");
-    expect(content).toContain("Runtime blocked EXECUTE_APPROVED_PLAN");
-    expect(content).toContain("EXECUTE_APPROVED_PLAN: run");
+    expect(content).toContain("Runtime blocked Judge approval");
+    expect(content).toContain("Judge the reviewed result");
   });
 
   it("does not omit short realtime previews", async () => {
@@ -208,7 +208,7 @@ describe("createSessionLog", () => {
       runId: "short-preview-test"
     });
     const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const shortInput = `Review output ${"x".repeat(134)} done.`;
+    const shortInput = `Critic output ${"x".repeat(134)} done.`;
     let lines: string[] = [];
 
     try {

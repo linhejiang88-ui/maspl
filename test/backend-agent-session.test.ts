@@ -49,9 +49,9 @@ describe("backend agent sessions", () => {
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "first exec task" });
-    await backend.runAgent({ ...params, agent: "exec", task: "second exec task" });
-    await backend.runAgent({ ...params, agent: "review", task: "review task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "first builder task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "second builder task" });
+    await backend.runAgent({ ...params, agent: "critic", task: "critic task" });
 
     expect(startedThreads.map((thread) => thread.id)).toEqual(["thread-1", "thread-2"]);
     expect(startedThreads[0]?.options?.sandboxMode).toBe("workspace-write");
@@ -59,10 +59,10 @@ describe("backend agent sessions", () => {
     expect(startedThreads[1]?.options?.networkAccessEnabled).toBe(true);
 
     const agentSessions = JSON.parse(await readFile(params.log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.exec.sessionId).toBe("thread-1");
-    expect(agentSessions.agents.exec.source).toBe("backend");
-    expect(agentSessions.agents.review.sessionId).toBe("thread-2");
-    expect(agentSessions.agents.review.source).toBe("backend");
+    expect(agentSessions.agents.builder.sessionId).toBe("thread-1");
+    expect(agentSessions.agents.builder.source).toBe("backend");
+    expect(agentSessions.agents.critic.sessionId).toBe("thread-2");
+    expect(agentSessions.agents.critic.source).toBe("backend");
   });
 
   it("generates and serializes a Codex agent session when the SDK has no thread id", async () => {
@@ -96,12 +96,12 @@ describe("backend agent sessions", () => {
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "exec task" });
-    await backend.runAgent({ ...params, agent: "exec", task: "second exec task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "second builder task" });
 
     const agentSessions = JSON.parse(await readFile(params.log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.exec.sessionId).toContain("maspl-");
-    expect(agentSessions.agents.exec.source).toBe("generated");
+    expect(agentSessions.agents.builder.sessionId).toContain("maspl-");
+    expect(agentSessions.agents.builder.source).toBe("generated");
   });
 
   it("rejects a Codex thread id shared by different agents", async () => {
@@ -135,9 +135,9 @@ describe("backend agent sessions", () => {
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "exec task" });
-    await expect(backend.runAgent({ ...params, agent: "review", task: "review task" })).rejects.toThrow(
-      "already owned by exec"
+    await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
+    await expect(backend.runAgent({ ...params, agent: "critic", task: "critic task" })).rejects.toThrow(
+      "already owned by builder"
     );
   });
 
@@ -170,15 +170,15 @@ describe("backend agent sessions", () => {
     await expect(
       backend.runAgent({
         ...params,
-        agent: "exec",
-        task: "exec task",
+        agent: "builder",
+        task: "builder task",
         maxTurns: 1
       })
     ).rejects.toThrow("maxTurns");
   });
 
-  it("runs Codex Exec PLAN_ONLY tasks in read-only sandbox", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-plan-only-${process.pid}`);
+  it("runs Codex Builder tasks in workspace-write for any task text", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-builder-sandbox-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let options: Record<string, unknown> | undefined;
@@ -186,23 +186,7 @@ describe("backend agent sessions", () => {
       Codex: class {
         startThread(threadOptions?: Record<string, unknown>) {
           options = threadOptions;
-          return {
-            id: "plan-thread",
-            async runStreamed() {
-              return {
-                events: asyncIterable([
-                  {
-                    type: "item.completed",
-                    item: {
-                      id: "msg",
-                      type: "agent_message",
-                      text: "plan"
-                    }
-                  }
-                ])
-              };
-            }
-          };
+          return codexThread("builder-thread", "implemented");
         }
       }
     };
@@ -210,10 +194,10 @@ describe("backend agent sessions", () => {
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "PLAN_ONLY: propose an implementation plan" });
+    await backend.runAgent({ ...params, agent: "builder", task: "PLAN_ONLY: propose an implementation plan" });
 
-    expect(options?.sandboxMode).toBe("read-only");
-    expect(options?.networkAccessEnabled).toBe(false);
+    expect(options?.sandboxMode).toBe("workspace-write");
+    expect(options?.networkAccessEnabled).toBe(true);
   });
 
   it("runs Codex agents from the provided working directory", async () => {
@@ -252,7 +236,7 @@ describe("backend agent sessions", () => {
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, workingDirectory, agent: "exec", task: "exec task" });
+    await backend.runAgent({ ...params, workingDirectory, agent: "builder", task: "builder task" });
 
     expect(options?.workingDirectory).toBe(workingDirectory);
     expect(prompt).toContain(`Current working directory:\n${workingDirectory}`);
@@ -294,8 +278,8 @@ describe("backend agent sessions", () => {
 
     await backend.runAgent({
       ...params,
-      agent: "exec",
-      task: "Task from Orchestrator:\nEXECUTE_APPROVED_PLAN: implement.\n\nPrior output mentioned PLAN_ONLY.",
+      agent: "builder",
+      task: "Task from Supervisor:\nEXECUTE_APPROVED_PLAN: implement.\n\nPrior output mentioned PLAN_ONLY.",
       taskInstruction: "EXECUTE_APPROVED_PLAN: implement."
     });
 
@@ -303,8 +287,8 @@ describe("backend agent sessions", () => {
     expect(options?.networkAccessEnabled).toBe(true);
   });
 
-  it("resumes Codex Exec thread with write sandbox after PLAN_ONLY approval", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-plan-execute-transition-${process.pid}`);
+  it("rebuilds the Codex Builder thread when the role permissionMode changes the sandbox", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-permission-transition-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const startedOptions: Array<{ sandboxMode: unknown; networkAccessEnabled: unknown }> = [];
@@ -332,25 +316,17 @@ describe("backend agent sessions", () => {
 
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
+    const readOnlyExec = { ...params.roles, builder: { ...params.roles.builder, permissionMode: "plan" as const } };
 
-    await backend.runAgent({
-      ...params,
-      agent: "exec",
-      task: "PLAN_ONLY: propose an implementation plan",
-      taskInstruction: "PLAN_ONLY: propose an implementation plan"
-    });
-    await backend.runAgent({
-      ...params,
-      agent: "exec",
-      task: "Task from Orchestrator:\nEXECUTE_APPROVED_PLAN: implement.\n\nPrior output mentioned PLAN_ONLY.",
-      taskInstruction: "EXECUTE_APPROVED_PLAN: implement."
-    });
+    await backend.runAgent({ ...params, roles: readOnlyExec, agent: "builder", task: "propose a plan" });
+    await backend.runAgent({ ...params, roles: readOnlyExec, agent: "builder", task: "revise the plan" });
+    await backend.runAgent({ ...params, agent: "builder", task: "implement the change" });
 
     expect(startedOptions).toEqual([{ sandboxMode: "read-only", networkAccessEnabled: false }]);
     expect(resumed).toEqual([{ id: "thread-1", sandboxMode: "workspace-write", networkAccessEnabled: true }]);
 
     const agentSessions = JSON.parse(await readFile(params.log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.exec.sessionId).toBe("thread-1");
+    expect(agentSessions.agents.builder.sessionId).toBe("thread-1");
   });
 
   it("resumes one Claude session per agent during a backend instance", async () => {
@@ -361,7 +337,7 @@ describe("backend agent sessions", () => {
     const sdk: ClaudeSdkModule = {
       async *query(args: { prompt: string; options?: Record<string, unknown> }) {
         resumes.push(args.options?.resume);
-        const sessionId = `session-${args.prompt.includes("review") ? "review" : "exec"}`;
+        const sessionId = `session-${args.prompt.includes("critic") ? "critic" : "builder"}`;
         yield {
           type: "result",
           subtype: "success",
@@ -374,18 +350,18 @@ describe("backend agent sessions", () => {
     const backend = createClaudeBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "first exec task" });
-    await backend.runAgent({ ...params, agent: "exec", task: "second exec task" });
-    await backend.runAgent({ ...params, agent: "review", task: "review task" });
-    await backend.runAgent({ ...params, agent: "review", task: "review again" });
+    await backend.runAgent({ ...params, agent: "builder", task: "first builder task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "second builder task" });
+    await backend.runAgent({ ...params, agent: "critic", task: "critic task" });
+    await backend.runAgent({ ...params, agent: "critic", task: "critic again" });
 
-    expect(resumes).toEqual([undefined, "session-exec", undefined, "session-review"]);
+    expect(resumes).toEqual([undefined, "session-builder", undefined, "session-critic"]);
 
     const agentSessions = JSON.parse(await readFile(params.log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.exec.sessionId).toBe("session-exec");
-    expect(agentSessions.agents.exec.source).toBe("backend");
-    expect(agentSessions.agents.review.sessionId).toBe("session-review");
-    expect(agentSessions.agents.review.source).toBe("backend");
+    expect(agentSessions.agents.builder.sessionId).toBe("session-builder");
+    expect(agentSessions.agents.builder.source).toBe("backend");
+    expect(agentSessions.agents.critic.sessionId).toBe("session-critic");
+    expect(agentSessions.agents.critic.source).toBe("backend");
   });
 
   it("uses runtime.allowedTools as a hard allowlist for Claude role tools", async () => {
@@ -409,13 +385,13 @@ describe("backend agent sessions", () => {
     const params = await createParams(workspace);
     params.roles.runtime.allowedTools = ["Read", "Grep"];
 
-    await backend.runAgent({ ...params, agent: "exec", task: "exec task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
 
     expect(allowedTools).toEqual(["Read", "Grep"]);
   });
 
-  it("runs Claude Exec PLAN_ONLY tasks with plan permission and read-only tools", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-plan-only-${process.pid}`);
+  it("runs Claude Builder tasks with the role permissionMode and full role tools", async () => {
+    const workspace = path.join("/private/tmp", `maspl-claude-builder-permission-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let permissionMode: unknown;
@@ -427,8 +403,8 @@ describe("backend agent sessions", () => {
         yield {
           type: "result",
           subtype: "success",
-          session_id: "plan-session",
-          result: "plan"
+          session_id: "builder-session",
+          result: "implemented"
         };
       }
     };
@@ -436,10 +412,36 @@ describe("backend agent sessions", () => {
     const backend = createClaudeBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "PLAN_ONLY: propose an implementation plan" });
+    await backend.runAgent({ ...params, agent: "builder", task: "PLAN_ONLY: propose an implementation plan" });
+
+    expect(permissionMode).toBe("acceptEdits");
+    expect(allowedTools).toEqual(["Read", "Grep", "Glob", "Bash", "Edit", "MultiEdit", "Write"]);
+  });
+
+  it("applies the Claude permissionMode declared on the role", async () => {
+    const workspace = path.join("/private/tmp", `maspl-claude-role-permission-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+
+    let permissionMode: unknown;
+    const sdk: ClaudeSdkModule = {
+      async *query(args: { prompt: string; options?: Record<string, unknown> }) {
+        permissionMode = args.options?.permissionMode;
+        yield {
+          type: "result",
+          subtype: "success",
+          session_id: "role-permission-session",
+          result: "planned"
+        };
+      }
+    };
+
+    const backend = createClaudeBackend(sdk);
+    const params = await createParams(workspace);
+    const readOnlyExec = { ...params.roles, builder: { ...params.roles.builder, permissionMode: "plan" as const } };
+
+    await backend.runAgent({ ...params, roles: readOnlyExec, agent: "builder", task: "propose a plan" });
 
     expect(permissionMode).toBe("plan");
-    expect(allowedTools).toEqual(["Read", "Grep", "Glob", "Bash"]);
   });
 
   it("runs Claude agents from the provided working directory", async () => {
@@ -467,7 +469,7 @@ describe("backend agent sessions", () => {
     const backend = createClaudeBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, workingDirectory, agent: "review", task: "review task" });
+    await backend.runAgent({ ...params, workingDirectory, agent: "critic", task: "critic task" });
 
     expect(cwd).toBe(workingDirectory);
     expect(permissionMode).toBe("acceptEdits");
@@ -499,8 +501,8 @@ describe("backend agent sessions", () => {
 
     await backend.runAgent({
       ...params,
-      agent: "exec",
-      task: "Task from Orchestrator:\nEXECUTE_APPROVED_PLAN: implement.\n\nPrior output mentioned PLAN_ONLY.",
+      agent: "builder",
+      task: "Task from Supervisor:\nEXECUTE_APPROVED_PLAN: implement.\n\nPrior output mentioned PLAN_ONLY.",
       taskInstruction: "EXECUTE_APPROVED_PLAN: implement."
     });
 
@@ -525,12 +527,12 @@ describe("backend agent sessions", () => {
     const backend = createClaudeBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "exec task" });
-    await backend.runAgent({ ...params, agent: "exec", task: "second exec task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
+    await backend.runAgent({ ...params, agent: "builder", task: "second builder task" });
 
     const agentSessions = JSON.parse(await readFile(params.log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.exec.sessionId).toContain("maspl-");
-    expect(agentSessions.agents.exec.source).toBe("generated");
+    expect(agentSessions.agents.builder.sessionId).toContain("maspl-");
+    expect(agentSessions.agents.builder.source).toBe("generated");
   });
 
   it("rejects a Claude session id shared by different agents", async () => {
@@ -551,9 +553,9 @@ describe("backend agent sessions", () => {
     const backend = createClaudeBackend(sdk);
     const params = await createParams(workspace);
 
-    await backend.runAgent({ ...params, agent: "exec", task: "exec task" });
-    await expect(backend.runAgent({ ...params, agent: "review", task: "review task" })).rejects.toThrow(
-      "already owned by exec"
+    await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
+    await expect(backend.runAgent({ ...params, agent: "critic", task: "critic task" })).rejects.toThrow(
+      "already owned by builder"
     );
   });
 
@@ -561,12 +563,12 @@ describe("backend agent sessions", () => {
     const workspace = path.join("/private/tmp", `maspl-claude-result-log-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
-    const finalText = "PROBLEM_FRAMING: review result";
+    const finalText = "PROBLEM_FRAMING: critic result";
     const sdk: ClaudeSdkModule = {
       async *query() {
         yield {
           type: "assistant",
-          session_id: "review-session",
+          session_id: "critic-session",
           message: {
             id: "msg-1",
             role: "assistant",
@@ -576,7 +578,7 @@ describe("backend agent sessions", () => {
         yield {
           type: "result",
           subtype: "success",
-          session_id: "review-session",
+          session_id: "critic-session",
           result: finalText
         };
       }
@@ -585,13 +587,13 @@ describe("backend agent sessions", () => {
     const backend = createClaudeBackend(sdk);
     const params = await createParams(workspace);
 
-    await expect(backend.runAgent({ ...params, agent: "review", task: "review task" })).resolves.toBe(finalText);
+    await expect(backend.runAgent({ ...params, agent: "critic", task: "critic task" })).resolves.toBe(finalText);
 
     const content = await readFile(params.log.path, "utf8");
     expect(content.match(/\*\*Output\*\*/g)).toHaveLength(1);
-    expect(content.match(/\]-\[Review Agent\]-\[output\]-\[PROBLEM_FRAMING: review result\]/g)).toHaveLength(1);
+    expect(content.match(/\]-\[Critic Agent\]-\[output\]-\[PROBLEM_FRAMING: critic result\]/g)).toHaveLength(1);
     expect(content).toContain("Claude result received.");
-    expect(content).not.toContain('"result": "PROBLEM_FRAMING: review result"');
+    expect(content).not.toContain('"result": "PROBLEM_FRAMING: critic result"');
   });
 });
 
