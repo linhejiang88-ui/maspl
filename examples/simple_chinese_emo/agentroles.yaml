@@ -89,8 +89,7 @@ builder:
     - 标签集封闭：伤心、关心、厌恶、平静、开心、惊讶、生气、疑问，每条文本恰好一个标签。
 
     分类器约定：
-    - Provider 是本地 `pi` CLI（worker.pi_bin: `pi`），模型与凭证在 Pi 侧配置。做基于 prompt 的
-      单标签分类器：系统提示词包含 8 个标签的定义 + 只从 train 中挑选的 few-shot 示例，并针对
+    - 做基于 prompt 的单标签分类器：系统提示词包含 8 个标签的定义 + 只从 train 中挑选的 few-shot 示例，并针对
       上一轮 Critic ERROR_ATTRIBUTION 点名的混淆对补上判定规则。
     - 每轮入口固定为 `examples/simple_chinese_emo/code/v{n}/predict.py`，CLI 约定：
       `python examples/simple_chinese_emo/code/v{n}/predict.py --input <csv> --output <csv>
