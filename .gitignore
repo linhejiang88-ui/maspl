@@ -1,6 +1,42 @@
-.DS_Store
+# Dependencies
 node_modules/
-dist/
-.maspl/
 .pnpm-store/
+
+# Lockfile policy: repo standard is pnpm-lock.yaml, block accidental npm installs
+package-lock.json
+yarn.lock
+
+# Build output & caches
+dist/
+*.tsbuildinfo
+coverage/
+.vitest/
+
+# Python (examples)
+__pycache__/
+*.py[cod]
+.venv/
 .ipynb_checkpoints/
+
+# MASPL runtime artifacts
+.maspl/
+/result.md
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# Editors & OS
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*.swo
+*~
