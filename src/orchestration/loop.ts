@@ -36,6 +36,8 @@ type AgentOutput = {
 type JudgeDecisionRecord = {
   decision: JudgeDecision;
   fields: Record<string, unknown>;
+  // Set when the Human chose the verdict because the Judge never produced a valid one.
+  source?: "human";
 };
 
 type JudgeCheckResult = {
@@ -181,6 +183,8 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       judgeRecord = settled.record;
       if (judgeRecord) {
         latestJudgeDecision = judgeRecord;
+      } else if (settled.humanRecord) {
+        latestJudgeDecision = settled.humanRecord;
       }
     }
 
@@ -306,7 +310,11 @@ async function settleJudgeDecision(
   dispatch: Dispatch,
   outputs: AgentOutput[],
   firstOutput: string | undefined
-): Promise<{ output: string | undefined; record: JudgeDecisionRecord | undefined }> {
+): Promise<{
+  output: string | undefined;
+  record: JudgeDecisionRecord | undefined;
+  humanRecord?: JudgeDecisionRecord;
+}> {
   const schema = mergeJudgeSchema(params.roles.judge.outputSchema).schema;
   const firstCheck = checkJudgeOutput(firstOutput, schema);
   if (firstCheck.record) {
@@ -351,7 +359,7 @@ async function settleJudgeDecision(
 
   await recordJudgeProtocolFailure(params, dispatch, outputs, retryOutput, retryCheck.error);
 
-  const question = buildJudgeEscalationQuestion(retryOutput, retryCheck.error);
+  const question = buildJudgeEscalationQuestion(retryOutput, retryCheck.error, outputs);
   const answer = await params.askHuman(question);
   outputs.push({
     agent: "Human",
@@ -359,7 +367,56 @@ async function settleJudgeDecision(
     output: answer
   });
 
-  return { output: retryOutput, record: undefined };
+  return { output: retryOutput, record: undefined, humanRecord: buildHumanJudgeRecord(answer) };
+}
+
+// The Human's pick stands in for the missing Judge verdict. It is kept apart from `record`
+// so it is never logged or evidence-checked as a Judge output. An auto-passed answer can
+// never become SATISFIED, so unattended runs cannot approve a result by default.
+function buildHumanJudgeRecord(answer: string | undefined): JudgeDecisionRecord | undefined {
+  const text = answer ?? "";
+  const decision = parseHumanJudgeDecision(text);
+  if (!decision || (decision === "SATISFIED" && /^\s*AUTO-PASS/i.test(text))) {
+    return undefined;
+  }
+
+  const reason = "Human decided after the Judge returned a non-compliant verdict twice.";
+  const fields: Record<string, unknown> =
+    decision === "SATISFIED"
+      ? { reason }
+      : decision === "NOT_SATISFIED"
+        ? {
+            reason,
+            modificationDirection: "The Human judged the goal as not met; see the Human answer in the history.",
+            instructionToSupervisor: "Continue iterating: dispatch Builder or Critic to close the gap the Human saw."
+          }
+        : {
+            reason,
+            question: "The Human could not decide from the result summary.",
+            options: ["Ask the Human a follow-up question with a more specific result summary."],
+            defaultIfBlank: "Ask the Human a follow-up question.",
+            instructionToSupervisor: "Dispatch human with a follow-up question that includes the missing evidence."
+          };
+  return { decision, fields, source: "human" };
+}
+
+// NOT_SATISFIED contains "SATISFIED", so the longer names are matched first.
+function parseHumanJudgeDecision(answer: string): JudgeDecision | undefined {
+  const upper = answer.toUpperCase();
+  if (/NOT[_ ]SATISFIED/.test(upper)) {
+    return "NOT_SATISFIED";
+  }
+  if (/NEED[_ ]HUMAN/.test(upper)) {
+    return "NEED_HUMAN";
+  }
+  if (/\bSATISFIED\b/.test(upper)) {
+    return "SATISFIED";
+  }
+  const numbered = answer.match(/^\s*(?:AUTO-PASS\s*:\s*)?([123])\b/i);
+  if (numbered) {
+    return (["SATISFIED", "NOT_SATISFIED", "NEED_HUMAN"] as const)[Number(numbered[1]) - 1];
+  }
+  return undefined;
 }
 
 function checkJudgeOutput(output: string | undefined, schema: Record<string, unknown>): JudgeCheckResult {
@@ -434,7 +491,11 @@ function formatLatestJudgeDecision(record: JudgeDecisionRecord | undefined): str
     return "";
   }
 
-  const lines = [`Latest Judge decision: ${record.decision}`];
+  const lines = [
+    record.source === "human"
+      ? `Latest Judge decision: ${record.decision} (chosen by the Human after the Judge's output was non-compliant twice)`
+      : `Latest Judge decision: ${record.decision}`
+  ];
   for (const { key, label } of judgeDecisionFields(record.decision)) {
     const raw = record.fields[key];
     const value = Array.isArray(raw) ? raw.join(" | ") : String(raw ?? "");
@@ -496,20 +557,46 @@ Protocol error: ${protocolError}
 ${judgeProtocolInstructionFor(schema)}`;
 }
 
-function buildJudgeEscalationQuestion(invalidOutput: string | undefined, protocolError: string): string {
-  return `Judge Agent did not return a protocol-compliant decision after a strengthened retry, so this run has no machine-checked verdict.
+function buildJudgeEscalationQuestion(
+  invalidOutput: string | undefined,
+  protocolError: string,
+  outputs: AgentOutput[]
+): string {
+  return `Judge Agent did not return a protocol-compliant decision after a strengthened retry, so this run has no machine-checked verdict. Please decide in its place.
+
+Result summary:
+${summarizeResultForHuman(outputs)}
 
 Last Judge output:
-${invalidOutput?.trim() ? invalidOutput.trim() : "(empty)"}
+${invalidOutput?.trim() ? truncateForSummary(invalidOutput.trim()) : "(empty)"}
 
 Protocol error: ${protocolError}
 
-Choose how to continue:
-1. Dispatch Judge again with the protocol restated.
-2. Let Supervisor continue from the existing Builder and Critic outputs without a Judge decision.
-3. End the run now and write the current state as the result.
+Choose the verdict:
+1. SATISFIED: accept the current result as meeting the goal; Supervisor can finish.
+2. NOT_SATISFIED: the goal is not met; Supervisor keeps iterating with Builder / Critic.
+3. NEED_HUMAN: not enough information to decide; Supervisor asks a follow-up question.
 
-Default if blank: 1. Dispatch Judge again with the protocol restated.`;
+Default if blank: 2. NOT_SATISFIED`;
+}
+
+const summaryEntryLimit = 600;
+
+function truncateForSummary(text: string): string {
+  return text.length > summaryEntryLimit ? `${text.slice(0, summaryEntryLimit)}... (truncated)` : text;
+}
+
+// A deterministic digest for the Human: the latest non-empty output of each producer,
+// without another model call. The full history stays in session.md.
+function summarizeResultForHuman(outputs: AgentOutput[]): string {
+  const lines: string[] = [];
+  for (const agent of ["Builder Agent", "Critic Agent"]) {
+    const latest = [...outputs].reverse().find((entry) => entry.agent === agent && (entry.output ?? "").trim());
+    if (latest) {
+      lines.push(`- ${agent}: ${truncateForSummary(latest.output!.trim().replace(/\s+/g, " "))}`);
+    }
+  }
+  return lines.length > 0 ? lines.join("\n") : "(no Builder or Critic output yet)";
 }
 
 async function requestDispatch(

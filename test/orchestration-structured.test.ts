@@ -316,7 +316,7 @@ describe("runOrchestration structured protocols", () => {
       log,
       askHuman: async (question) => {
         questions.push(question);
-        return "1. Dispatch Judge again with the protocol restated.";
+        return "2. NOT_SATISFIED";
       }
     });
 

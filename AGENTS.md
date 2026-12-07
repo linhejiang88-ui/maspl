@@ -39,7 +39,7 @@
 - 权限模式、沙箱、工具集只来自 `agentroles.yaml` 的角色配置，绝不按任务文本推断（见 `openspec/specs/backend-agent-execution/spec.md`）。
 - 不要在本环境去掉 `MASPL_CODEX_SANDBOX=danger-full-access` 或改回默认 bwrap 沙箱，细节见「环境变量」。
 - 调度返回格式 `{"nextAgent":"builder|critic|judge|human|done","task":"..."}`；非法输出带协议错误重试一次，仍失败则运行失败，不静默当完成。旧 `NEXT_AGENT:` / `TASK:` 行格式仅作兜底。
-- Judge 裁决只走 JSON：必须是单个 JSON 对象并按内置决策表校验该决策的必填字段；`SATISFIED` + `Reason:` 这类行格式解析已删除，行格式兜底只在 Supervisor 调度侧保留。不合规先在同一 judge 会话内加强重试一次，仍不合规升级 Human（`autoPassHuman` 下按 `Default if blank` 作答且不算通过），既不静默当通过也不终止整轮 run。
+- Judge 裁决只走 JSON：必须是单个 JSON 对象并按内置决策表校验该决策的必填字段；`SATISFIED` + `Reason:` 这类行格式解析已删除，行格式兜底只在 Supervisor 调度侧保留。不合规先在同一 judge 会话内加强重试一次，仍不合规升级 Human：问题附 result summary，Human 直接选 SATISFIED / NOT_SATISFIED / NEED_HUMAN（默认 NOT_SATISFIED，`autoPassHuman` 下自动作答永不当作 SATISFIED），既不静默当通过也不终止整轮 run。
 - `outputSchema` 只对 judge 生效：Runtime 把内置决策表与 `roles.judge.outputSchema` 合并成同一份 schema，同时用于 prompt 注入、backend 下发与回包校验，内置字段不可被 extras 删除或改类型；builder / critic 上声明的 `outputSchema` 被忽略并记启动警告，Builder / Critic 输出是自由文本，只按"有没有产出"参与 `requireUpstreamOutput` 判断。
 - `runtime.requireUpstreamOutput: true` 时，缺上游产出必须拒绝 Critic / Judge 派发并回填协议错误。
 - 不同 Agent 不能共用同一个 backend session id（记录在 `agent-sessions.json`）。

@@ -196,7 +196,7 @@ Runtime MUST 拒绝把离线、抽样或估算指标当作验收证据，且该�
 
 ### Requirement: Judge 非法裁决加强重试后升级 Human
 
-Judge 输出不合规时 Runtime MUST 在同一 judge 会话内以最小重试提示再请求一次；仍不合规 MUST 通过人工通道请 Human 选择下一步，MUST NOT 静默当作通过，也 MUST NOT 直接终止整次运行。`autoPassHuman` 打开时该问题 MUST 以 `Default if blank` 自动作答。
+Judge 输出不合规时 Runtime MUST 在同一 judge 会话内以最小重试提示再请求一次；仍不合规 MUST 通过人工通道把 result summary 交给 Human，由 Human 在 `SATISFIED`、`NOT_SATISFIED`、`NEED_HUMAN` 中选择裁决，MUST NOT 静默当作通过，也 MUST NOT 直接终止整次运行。Human 选定的裁决 MUST 作为最新 Judge 裁决交给 Supervisor 并标注来源为 Human。`autoPassHuman` 打开时该问题 MUST 以 `Default if blank`（`NOT_SATISFIED`）自动作答，且自动作答的结果 MUST NOT 被当作 `SATISFIED`。
 
 #### Scenario: 重试后合规
 
@@ -207,7 +207,7 @@ Judge 输出不合规时 Runtime MUST 在同一 judge 会话内以最小重试�
 #### Scenario: 两次都不合规
 
 - **WHEN** Judge 连续两次输出都不满足裁决协议
-- **THEN** Runtime 通过 askHuman 提问，选项含"再派一次 Judge"、"让 Supervisor 依现有产出继续"、"以当前状态收尾"，并给出 `Default if blank`
+- **THEN** Runtime 通过 askHuman 提问，问题含 result summary，选项为 `SATISFIED`、`NOT_SATISFIED`、`NEED_HUMAN`，并给出 `Default if blank: 2. NOT_SATISFIED`
 - **AND** 两条非法输出与协议错误都进入历史
 
 #### Scenario: 自动通过不放松协议

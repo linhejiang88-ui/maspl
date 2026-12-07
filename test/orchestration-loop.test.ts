@@ -1266,7 +1266,7 @@ Default if blank: cli`;
       }
     };
 
-    const answerQuestion = options.askHuman ?? (async () => "1. Dispatch Judge again with the protocol restated.");
+    const answerQuestion = options.askHuman ?? (async () => "2. NOT_SATISFIED");
     const result = await runOrchestration({
       backend,
       goal: "test",
@@ -1280,7 +1280,8 @@ Default if blank: cli`;
       }
     });
 
-    return { result, calls, questions, judgeCalls, log, content: await readFile(log.path, "utf8") };
+    const supervisorTasks = calls.filter((call) => call.agent === "supervisor").map((call) => call.task);
+    return { result, calls, questions, judgeCalls, supervisorTasks, log, content: await readFile(log.path, "utf8") };
   }
 
   it("retries a non-JSON Judge verdict once and accepts the compliant retry", async () => {
@@ -1312,13 +1313,42 @@ Default if blank: cli`;
 
     expect(run.judgeCalls).toBe(2);
     expect(run.questions).toHaveLength(1);
-    expect(run.questions[0]).toContain("1. Dispatch Judge again with the protocol restated.");
-    expect(run.questions[0]).toContain("2. Let Supervisor continue from the existing Builder and Critic outputs");
-    expect(run.questions[0]).toContain("3. End the run now and write the current state as the result.");
-    expect(run.questions[0]).toContain("Default if blank:");
+    expect(run.questions[0]).toContain("Result summary:");
+    expect(run.questions[0]).toContain("1. SATISFIED");
+    expect(run.questions[0]).toContain("2. NOT_SATISFIED");
+    expect(run.questions[0]).toContain("3. NEED_HUMAN");
+    expect(run.questions[0]).toContain("Default if blank: 2. NOT_SATISFIED");
     expect(run.result).toBe("Run finished.");
     expect(run.content).toContain("Runtime blocked Judge approval");
     expect(run.content).not.toContain("judgeDecision");
+  });
+  it("summarizes the latest Builder and Critic output in the escalation question", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-escalation-summary",
+      judgeOutputs: ["Prose one.", "Prose two."]
+    });
+    // The fake Supervisor goes straight to the Judge, so there is no producer output yet.
+    expect(run.questions[0]).toContain("Result summary:\n(no Builder or Critic output yet)");
+  });
+  it("feeds the Human's verdict to the Supervisor as the latest decision", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-escalation-human-satisfied",
+      judgeOutputs: ["Prose one.", "Prose two."],
+      askHuman: async () => "1. SATISFIED"
+    });
+    expect(run.result).toBe("Run finished.");
+    expect(run.supervisorTasks.at(-1)).toContain(
+      "Latest Judge decision: SATISFIED (chosen by the Human after the Judge's output was non-compliant twice)"
+    );
+    expect(run.content).not.toContain("judgeDecision");
+  });
+  it("never turns an auto-passed answer into SATISFIED", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-escalation-auto-pass-satisfied",
+      judgeOutputs: ["Prose one.", "Prose two."],
+      askHuman: async () => "AUTO-PASS: 1. SATISFIED"
+    });
+    expect(run.supervisorTasks.at(-1)).not.toContain("Latest Judge decision");
   });
 
   it("auto-passes the Judge protocol escalation without recording a verdict", async () => {
@@ -1362,7 +1392,7 @@ Default if blank: cli`;
     expect(judgeCalls).toBe(2);
 
     const content = await readFile(log.path, "utf8");
-    expect(content).toContain("AUTO-PASS: Dispatch Judge again with the protocol restated.");
+    expect(content).toContain("AUTO-PASS: NOT_SATISFIED");
     expect(content).toContain("autoPass");
     expect(content).not.toContain("judgeDecision");
     expect(questions).toHaveLength(0);
