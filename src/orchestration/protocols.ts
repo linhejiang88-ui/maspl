@@ -19,7 +19,7 @@ export type JudgeValidation = {
 
 const dispatchAgents = ["builder", "critic", "judge", "human", "done"] as const;
 
-const dispatchFields = z.object({
+export const dispatchOutputSchema = z.object({
   nextAgent: z.enum(dispatchAgents).describe("The agent to dispatch next."),
   task: z
     .string()
@@ -29,7 +29,6 @@ const dispatchFields = z.object({
     )
 });
 
-export const dispatchOutputSchema = dispatchFields;
 export const dispatchJsonSchema = z.toJSONSchema(dispatchOutputSchema, { target: "draft-2020-12" });
 
 type JudgeDecisionSpec = {
@@ -123,7 +122,7 @@ const requiredFieldsByDecision = new Map<JudgeDecision, JudgeFieldKey[]>(
   judgeDecisionSpecs.map((spec) => [spec.decision, spec.required])
 );
 
-const judgeFields = z.looseObject({
+export const judgeBaseSchema = z.looseObject({
   decision: z
     .enum(judgeDecisions as [JudgeDecision, ...JudgeDecision[]])
     .describe("The single judge decision."),
@@ -135,7 +134,6 @@ const judgeFields = z.looseObject({
   defaultIfBlank: z.string().optional().describe(judgeFieldDescriptions.defaultIfBlank)
 });
 
-export const judgeBaseSchema = judgeFields;
 type JudgeOutputFields = z.infer<typeof judgeBaseSchema>;
 
 function judgeFieldProblems(value: JudgeOutputFields): { missing: string[]; empty: string[] } {
