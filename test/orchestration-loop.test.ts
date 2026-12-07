@@ -1186,6 +1186,69 @@ Default if blank: cli`;
     expect(resultFile).toContain("report.md holds the final answer");
   });
 
+  it("sends the same run envelope from every Runtime call site", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-envelope-${process.pid}`);
+    const workingDirectory = path.join(workspace, "project");
+    await mkdir(workingDirectory, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "envelope goal", runId: "loop-envelope-test" });
+    const seen: AgentRunParams[] = [];
+    let supervisorCalls = 0;
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        seen.push(params);
+        if (params.agent === "supervisor") {
+          supervisorCalls += 1;
+          if (supervisorCalls === 1) {
+            return '{"nextAgent":"judge","task":"Judge it."}';
+          }
+          if (supervisorCalls === 2) {
+            return '{"nextAgent":"builder","task":"Build it."}';
+          }
+          return "forced final";
+        }
+        return params.agent === "judge" ? "not json" : "built";
+      }
+    };
+    await runOrchestration({
+      backend,
+      goal: "envelope goal",
+      workspace,
+      workingDirectory,
+      roles,
+      log,
+      maxTurns: 2,
+      timeoutMs: 1234,
+      askHuman: async () => "2. NOT_SATISFIED"
+    });
+    // dispatch, judge, judge retry, dispatch, builder, forced final
+    expect(seen.map((call) => call.agent)).toEqual([
+      "supervisor",
+      "judge",
+      "judge",
+      "supervisor",
+      "builder",
+      "supervisor"
+    ]);
+    for (const call of seen) {
+      expect(call.goal).toBe("envelope goal");
+      expect(call.workspace).toBe(workspace);
+      expect(call.workingDirectory).toBe(workingDirectory);
+      expect(call.roles).toBe(roles);
+      expect(call.log).toBe(log);
+      expect(call.timeoutMs).toBe(1234);
+      expect(call.maxTurns).toBe(2);
+    }
+    const [dispatch, judge, judgeRetry, , builder, forcedFinal] = seen;
+    expect(dispatch.outputSchema).toMatchObject({ properties: { nextAgent: expect.anything() } });
+    expect(judge.outputSchema).toMatchObject({ properties: { decision: expect.anything() } });
+    expect(judgeRetry.outputSchema).toMatchObject({ properties: { decision: expect.anything() } });
+    expect(judgeRetry.task).toContain("Previous output:");
+    expect(builder.outputSchema).toBeUndefined();
+    expect(forcedFinal.outputSchema).toBeUndefined();
+    expect(forcedFinal.task).toContain("The dispatch budget is exhausted.");
+  });
   it("forces a final summary when the dispatch budget is exhausted", async () => {
     const workspace = path.join("/private/tmp", `maspl-loop-forced-final-${process.pid}`);
     await mkdir(workspace, { recursive: true });

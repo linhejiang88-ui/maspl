@@ -1,4 +1,4 @@
-import type { AgentBackend, AgentRoleName } from "../backend/types.js";
+import type { AgentBackend, AgentRoleName, AgentRunParams } from "../backend/types.js";
 import type { SessionLog } from "../logging/session-log.js";
 import type { AskHuman } from "../tools/ask-human.js";
 import type { BackendName, RolesConfig } from "../types.js";
@@ -148,18 +148,14 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
     let handoffSummary = `${targetName} returned output to Supervisor.`;
     const backend = getAgentBackend(params, dispatch.nextAgent);
     try {
-      output = await backend.runAgent({
-        agent: dispatch.nextAgent,
-        task: buildAgentTask(params, dispatch.nextAgent, dispatch.task, outputs),
-        goal: params.goal,
-        workspace: params.workspace,
-        workingDirectory: effectiveWorkingDirectory(params),
-        roles: params.roles,
-        log: params.log,
-        maxTurns: params.maxTurns,
-        timeoutMs: params.timeoutMs,
-        outputSchema: effectiveAgentOutputSchema(params, dispatch.nextAgent)
-      });
+      output = await backend.runAgent(
+        buildRunParams(
+          params,
+          dispatch.nextAgent,
+          buildAgentTask(params, dispatch.nextAgent, dispatch.task, outputs),
+          effectiveAgentOutputSchema(params, dispatch.nextAgent)
+        )
+      );
     } catch (error) {
       if (!isPermissionBlockedError(error)) {
         throw error;
@@ -218,17 +214,9 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
   }
 
   const supervisorBackend = getAgentBackend(params, "supervisor");
-  const forcedFinal = await supervisorBackend.runAgent({
-    agent: "supervisor",
-    task: buildForcedFinalTask(outputs),
-    goal: params.goal,
-    workspace: params.workspace,
-    workingDirectory: effectiveWorkingDirectory(params),
-    roles: params.roles,
-    log: params.log,
-    maxTurns: params.maxTurns,
-    timeoutMs: params.timeoutMs
-  });
+  const forcedFinal = await supervisorBackend.runAgent(
+    buildRunParams(params, "supervisor", buildForcedFinalTask(outputs))
+  );
 
   await params.log.appendTrace({
     agent: "Supervisor Agent",
@@ -268,6 +256,28 @@ function formatAgentBackendMap(params: RunOrchestrationParams): Record<AgentRole
     builder: params.backendOverride ?? params.roles.builder.backend ?? params.roles.runtime.backend,
     critic: params.backendOverride ?? params.roles.critic.backend ?? params.roles.runtime.backend,
     judge: params.backendOverride ?? params.roles.judge.backend ?? params.roles.runtime.backend
+  };
+}
+
+// Every Runtime-initiated agent call shares the same envelope; only the agent, the task
+// text and the optional output schema differ.
+function buildRunParams(
+  params: RunOrchestrationParams,
+  agent: AgentRoleName,
+  task: string,
+  outputSchema?: unknown
+): AgentRunParams {
+  return {
+    agent,
+    task,
+    goal: params.goal,
+    workspace: params.workspace,
+    workingDirectory: effectiveWorkingDirectory(params),
+    roles: params.roles,
+    log: params.log,
+    maxTurns: params.maxTurns,
+    timeoutMs: params.timeoutMs,
+    ...(outputSchema === undefined ? {} : { outputSchema })
   };
 }
 
@@ -324,18 +334,9 @@ async function settleJudgeDecision(
   const retryTask = buildJudgeRetryTask(firstOutput, firstCheck.error, schema);
   let retryOutput: string | undefined;
   try {
-    retryOutput = await getAgentBackend(params, "judge").runAgent({
-      agent: "judge",
-      task: retryTask,
-      goal: params.goal,
-      workspace: params.workspace,
-      workingDirectory: effectiveWorkingDirectory(params),
-      roles: params.roles,
-      log: params.log,
-      maxTurns: params.maxTurns,
-      timeoutMs: params.timeoutMs,
-      outputSchema: schema
-    });
+    retryOutput = await getAgentBackend(params, "judge").runAgent(
+      buildRunParams(params, "judge", retryTask, schema)
+    );
   } catch (error) {
     if (!isPermissionBlockedError(error)) {
       throw error;
@@ -608,18 +609,7 @@ async function requestDispatch(
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const backend = getAgentBackend(params, "supervisor");
-    const dispatchText = await backend.runAgent({
-      agent: "supervisor",
-      task,
-      goal: params.goal,
-      workspace: params.workspace,
-      workingDirectory: effectiveWorkingDirectory(params),
-      roles: params.roles,
-      log: params.log,
-      maxTurns: params.maxTurns,
-      timeoutMs: params.timeoutMs,
-      outputSchema: dispatchJsonSchema
-    });
+    const dispatchText = await backend.runAgent(buildRunParams(params, "supervisor", task, dispatchJsonSchema));
     lastOutput = dispatchText ?? "";
 
     const structured = parseStructuredJson(dispatchOutputSchema, dispatchText);
