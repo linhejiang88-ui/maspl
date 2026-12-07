@@ -146,16 +146,6 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       }
     }
 
-    const runtimeFeedback = validateMetricEvidenceClaim(dispatch, judgeRecord, output);
-    if (runtimeFeedback) {
-      await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: runtimeFeedback, input: dispatch.task, output });
-      outputs.push({
-        agent: "Runtime",
-        task: dispatch.task,
-        output: runtimeFeedback
-      });
-    }
-
     await params.log.appendTrace({ agent: targetName, phase: "handoff", status: handoffStatus, summary: handoffSummary, fromAgent: targetName, toAgent: "Supervisor Agent", input: dispatch.task, output, ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {}) });
   }
 
@@ -251,7 +241,7 @@ function validateDispatchPrerequisites(
 }
 
 // The Judge is the only role whose output is machine-checked: parse once, then reuse
-// the parsed decision for the schema check, the evidence gate, the log, and the next
+// the parsed decision for the schema check, the log, and the next
 // dispatch prompt. A non-compliant verdict is re-requested once and then escalated.
 async function settleJudgeDecision(
   params: RunOrchestrationParams,
@@ -309,7 +299,7 @@ async function settleJudgeDecision(
 }
 
 // The Human's pick stands in for the missing Judge verdict. It is kept apart from `record`
-// so it is never logged or evidence-checked as a Judge output. An auto-passed answer can
+// so it is never logged as a Judge output. An auto-passed answer can
 // never become SATISFIED, so unattended runs cannot approve a result by default.
 function buildHumanJudgeRecord(answer: string | undefined): JudgeDecisionRecord | undefined {
   const text = answer ?? "";
@@ -433,44 +423,6 @@ function formatLatestJudgeDecision(record: JudgeDecisionRecord | undefined): str
     lines.push(`- ${label}: ${value.replace(/\s+/g, " ").trim().slice(0, 400)}`);
   }
   return lines.join("\n");
-}
-
-// Only an accepted SATISFIED verdict is an acceptance claim, so only that verdict is
-// policed for offline or estimated evidence. Builder and Critic prose is left alone.
-function validateMetricEvidenceClaim(
-  dispatch: Dispatch,
-  judgeRecord: JudgeDecisionRecord | undefined,
-  output: string | undefined
-): string | undefined {
-  if (dispatch.nextAgent !== "judge" || judgeRecord?.decision !== "SATISFIED") {
-    return undefined;
-  }
-
-  const text = output ?? "";
-  if (
-    !claimsMetricTarget(text) ||
-    (!usesOfflineOrNoApiEvidence(text) && !usesUncomputedMetricEvidence(text))
-  ) {
-    return undefined;
-  }
-
-  return `VALIDATION_BLOCKED: Runtime rejected non-computed or non-production metric evidence for an acceptance threshold. An overall_metric/F1/eval target such as overall_metric >= 0.9 is valid only when it is actually computed by running the real external API against the full eval set. Analysis, estimates, predictions, expected scores, offline, dry-run, --no-api, local-rule, sampled, or fallback metrics may be reported as diagnostics, but they cannot justify completion, APPROVE, or SATISFIED. Re-dispatch Builder/Critic/Judge to run the real API full-eval command and cite the produced metric artifact/log, or ask the human to approve a reduced/offline acceptance standard.`;
-}
-
-function claimsMetricTarget(text: string): boolean {
-  return /overall[_ -]?metric|f1|F1|metric\s*[=:>=]|eval(?:uation)?\s*(?:score|metric)?|指标|评测/i.test(text) && /(?:0\.\d+|[1-9]\d(?:\.\d+)?%)/.test(text);
-}
-
-function usesOfflineOrNoApiEvidence(text: string): boolean {
-  return /--no-api|no api|no-api|dry[- ]?run|offline|离线|不要调用真实\s*API|未调用真实\s*API|不调用真实\s*API|本地规则|local rules?|fallback|降级|sampled?|抽样|部分 eval|partial eval/i.test(
-    text
-  );
-}
-
-function usesUncomputedMetricEvidence(text: string): boolean {
-  return /分析(?:认为|估计|判断)?|估算|预估|预测|预计|预期|推测|大概|约(?:为|等于)?|理论上|应(?:该|能|可)|可能(?:达到|为)|expected|estimate[sd]?|estimated|predict(?:ed|ion)?|projected|approximately|around|about|should\s+(?:reach|be|pass)|likely\s+(?:reach|be|pass)/i.test(
-    text
-  );
 }
 
 function buildJudgeRetryTask(

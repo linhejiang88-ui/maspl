@@ -145,29 +145,14 @@ Runtime MUST 只在 dispatch 同时包含合法 `NEXT_AGENT` 与 `TASK` 时接�
 - **WHEN** 重试输出仍无法解析
 - **THEN** `runOrchestration` 抛出包含上次原始输出的错误
 
-### Requirement: 验收证据校验与规划模式解耦
+### Requirement: 合规的 Judge 裁决不做二次规则验证
 
-Runtime MUST 拒绝把离线、抽样或估算指标当作验收证据，且该校验 MUST 只在 Judge 输出被解析为 `SATISFIED` 时触发；Builder 与 Critic 的自由文本（含抽样错例归因）以及 `NOT_SATISFIED` / `NEED_HUMAN` 裁决 MUST NOT 触发该校验。
+Runtime MUST 只校验 Judge 输出的协议格式（见"Judge 非法裁决加强重试后升级 Human"）。对于格式合规的裁决，Runtime MUST 采信，MUST NOT 再按关键词或正则检查其理由与证据（例如离线、抽样、估算指标）。证据标准由 `agentroles.yaml` 里 Judge 的 prompt 约定。
 
-#### Scenario: 离线指标当作达标
+#### Scenario: SATISFIED 的理由含离线或估算措辞
 
-- **WHEN** Judge 输出 `SATISFIED`，其理由用 `--no-api`、抽样或估算结果支持 `overall_metric >= 0.9` 这类阈值
-- **THEN** Runtime 记录一条 `VALIDATION_BLOCKED` 反馈
-
-#### Scenario: NOT_SATISFIED 提到同样的离线指标
-
-- **WHEN** Judge 输出 `NOT_SATISFIED`，`reason` 指出目前只有离线或抽样指标
-- **THEN** Runtime 不追加 `VALIDATION_BLOCKED`
-
-#### Scenario: Critic 做抽样错例归因
-
-- **WHEN** Critic 的自由文本报告全量 eval 数字并附带抽样错例归因
-- **THEN** Runtime 不追加 `VALIDATION_BLOCKED`
-
-#### Scenario: 明确要求真实运行
-
-- **WHEN** Judge 输出 `SATISFIED`，其证据是真实 API 全量 eval 产生的指标文件或命令输出
-- **THEN** Runtime 不追加 `VALIDATION_BLOCKED`
+- **WHEN** Judge 输出格式合规的 `SATISFIED`，其 `reason` 含 `--no-api`、抽样或估算等措辞
+- **THEN** Runtime 采信该裁决，不向历史追加任何 Runtime 反馈
 
 ### Requirement: 结束与预算耗尽
 

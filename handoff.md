@@ -92,7 +92,7 @@ type AgentOutput = {
 | --- | --- |
 | Builder / Critic / Judge | 目标 Agent 返回后，原样写入。Judge 首次输出不合规时，重试输出会作为第二条 Judge 条目追加，首次输出不会被覆盖 |
 | Human | `nextAgent: "human"` 得到回答后，或 Judge 两次不合规升级人工后 |
-| Runtime | 上游产出缺失被拦截；Judge 每次输出不合规（`recordJudgeProtocolFailure`）；Judge 以 `SATISFIED` 收尾但指标证据不合格（`validateMetricEvidenceClaim`） |
+| Runtime | 上游产出缺失被拦截；Judge 每次输出不合规（`recordJudgeProtocolFailure`） |
 
 `formatAgentOutputs` 把历史渲染成文本。历史为空时输出 `(none)`，否则每条为：
 
