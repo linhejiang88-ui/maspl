@@ -2,7 +2,7 @@ import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
 import { loadClaudeSdk, type ClaudeSdkModule } from "./sdk-loader.js";
 
-export type ClaudeAgentRunParams = AgentRunParams & {
+type ClaudeAgentRunParams = AgentRunParams & {
   sdk?: ClaudeSdkModule;
 };
 

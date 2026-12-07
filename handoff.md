@@ -164,13 +164,11 @@ Follow your role prompt and return your result to Supervisor.
 
 ### 3.4 adapter 如何使用 context
 
-`runAgent` 收到的 `AgentRunParams` 里有两个相关字段：`task`（上面构建好的完整 context）和 `taskInstruction`（Supervisor 原始的 `dispatch.task`）。
+`runAgent` 收到的 `AgentRunParams.task` 就是上面构建好的完整 context。
 
 - **Codex**：`buildPrompt` 把 `roles.<agent>.prompt` 放在最前，再拼 `Goal / cwd / workspace / Task: <params.task>`。
 - **Claude**：`roles.<agent>.prompt` 作为 `systemPrompt.append`，用户 prompt 是 `Goal / cwd / workspace / Task: <params.task>`。
 - 两个 adapter 都按角色保存 session（Codex 的 thread，Claude 的 `resume` session id），同一 Agent 的多次调用在 backend 侧续接同一会话。不同 Agent 不共用 session id，`agent-sessions.json` 记录对应关系。
-
-目前两个 adapter 都只使用 `params.task`，没有读取 `taskInstruction`。
 
 ## 4. 特殊 handoff
 
@@ -195,4 +193,3 @@ Follow your role prompt and return your result to Supervisor.
 
 - 历史全量传递，没有截断。运行越长，每次 handoff 的 prompt 越大。
 - Codex 的 `buildPrompt` 和 Claude 的 prompt 会再包一层 `Goal / cwd / workspace`，而 `buildAgentTask` 已经包含这三段，所以目标 Agent 实际会看到两遍。
-- `taskInstruction` 目前没有消费方。

@@ -18,7 +18,7 @@ export type AgentRole = {
   outputSchema?: Record<string, unknown>;
 };
 
-export type NamedAgentRole = AgentRole & {
+type NamedAgentRole = AgentRole & {
   description: string;
 };
 

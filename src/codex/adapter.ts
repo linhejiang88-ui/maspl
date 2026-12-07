@@ -5,7 +5,7 @@ import { loadCodexSdk, type CodexSdkModule } from "./sdk-loader.js";
 
 const codexSandboxEnvVar = "MASPL_CODEX_SANDBOX";
 
-export type CodexAgentRunParams = AgentRunParams & {
+type CodexAgentRunParams = AgentRunParams & {
   sdk?: CodexSdkModule;
 };
 

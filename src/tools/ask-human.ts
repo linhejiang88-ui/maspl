@@ -2,13 +2,13 @@ import { isCancel, select, text } from "@clack/prompts";
 import type { SessionLog } from "../logging/session-log.js";
 
 export type AskHuman = (question: string) => Promise<string>;
-export type AskHumanMode = "interactive" | "auto-pass";
-export type SelectChoice = {
+type AskHumanMode = "interactive" | "auto-pass";
+type SelectChoice = {
   value: string;
   label: string;
   hint?: string;
 };
-export type HumanQuestionBlock = {
+type HumanQuestionBlock = {
   question: string;
   options: string[];
   defaultAnswer?: string;

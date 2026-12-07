@@ -151,7 +151,6 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       output = await backend.runAgent({
         agent: dispatch.nextAgent,
         task: buildAgentTask(params, dispatch.nextAgent, dispatch.task, outputs),
-        taskInstruction: dispatch.task,
         goal: params.goal,
         workspace: params.workspace,
         workingDirectory: effectiveWorkingDirectory(params),
@@ -222,7 +221,6 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
   const forcedFinal = await supervisorBackend.runAgent({
     agent: "supervisor",
     task: buildForcedFinalTask(outputs),
-    taskInstruction: buildForcedFinalTask(outputs),
     goal: params.goal,
     workspace: params.workspace,
     workingDirectory: effectiveWorkingDirectory(params),
@@ -329,7 +327,6 @@ async function settleJudgeDecision(
     retryOutput = await getAgentBackend(params, "judge").runAgent({
       agent: "judge",
       task: retryTask,
-      taskInstruction: retryTask,
       goal: params.goal,
       workspace: params.workspace,
       workingDirectory: effectiveWorkingDirectory(params),
@@ -614,7 +611,6 @@ async function requestDispatch(
     const dispatchText = await backend.runAgent({
       agent: "supervisor",
       task,
-      taskInstruction: task,
       goal: params.goal,
       workspace: params.workspace,
       workingDirectory: effectiveWorkingDirectory(params),

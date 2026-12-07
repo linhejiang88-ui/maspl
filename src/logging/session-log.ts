@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
 
-export type AgentTracePhase = "input" | "output" | "progress" | "handoff" | "error";
+type AgentTracePhase = "input" | "output" | "progress" | "handoff" | "error";
 
 export type AgentTraceEntry = {
   agent: string;
@@ -16,7 +16,7 @@ export type AgentTraceEntry = {
   metadata?: unknown;
 };
 
-export type AgentSessionSource = "backend" | "generated";
+type AgentSessionSource = "backend" | "generated";
 
 export type AgentSessionRecord = {
   agent: string;
@@ -394,7 +394,7 @@ function formatBracketLine(time: Date, agent: string, type: string, message: str
   return `- [${formatDisplayTimestamp(time)}]-[${agent}]-[${type}]-[${sanitizeInline(message)}]`;
 }
 
-export function formatDisplayTimestamp(date: Date): string {
+function formatDisplayTimestamp(date: Date): string {
   const shanghaiTime = new Date(date.getTime() + 8 * 60 * 60 * 1000);
   return `${shanghaiTime.toISOString().replace("T", " ").slice(0, 19)}+08:00`;
 }
@@ -460,7 +460,7 @@ function printRealtime(message: string): void {
   console.log(message.startsWith("- ") ? message : `- ${message}`);
 }
 
-export function compressText(text: string, maxChars = maxInlineChars): string {
+function compressText(text: string, maxChars = maxInlineChars): string {
   if (text.length <= maxChars + minOmittedChars) {
     return text;
   }
@@ -471,7 +471,7 @@ export function compressText(text: string, maxChars = maxInlineChars): string {
   return `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
 }
 
-export function createRunId(date = new Date()): string {
+function createRunId(date = new Date()): string {
   const stamp = date
     .toISOString()
     .replace(/[-:]/g, "")

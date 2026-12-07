@@ -17,7 +17,7 @@ export type JudgeValidation = {
   empty: string[];
 };
 
-export const dispatchAgents = ["builder", "critic", "judge", "human", "done"] as const;
+const dispatchAgents = ["builder", "critic", "judge", "human", "done"] as const;
 
 const dispatchFields = z.object({
   nextAgent: z.enum(dispatchAgents).describe("The agent to dispatch next."),
@@ -30,7 +30,6 @@ const dispatchFields = z.object({
 });
 
 export const dispatchOutputSchema = dispatchFields;
-export type DispatchOutput = z.infer<typeof dispatchOutputSchema>;
 export const dispatchJsonSchema = z.toJSONSchema(dispatchOutputSchema, { target: "draft-2020-12" });
 
 type JudgeDecisionSpec = {
@@ -137,9 +136,9 @@ const judgeFields = z.looseObject({
 });
 
 export const judgeBaseSchema = judgeFields;
-export type JudgeOutputFields = z.infer<typeof judgeBaseSchema>;
+type JudgeOutputFields = z.infer<typeof judgeBaseSchema>;
 
-export function judgeFieldProblems(value: JudgeOutputFields): { missing: string[]; empty: string[] } {
+function judgeFieldProblems(value: JudgeOutputFields): { missing: string[]; empty: string[] } {
   const missing: string[] = [];
   const empty: string[] = [];
   for (const field of requiredFieldsByDecision.get(value.decision) ?? []) {
@@ -164,7 +163,7 @@ export function judgeDecisionFields(decision: JudgeDecision): { key: JudgeFieldK
   return (requiredFieldsByDecision.get(decision) ?? []).map((key) => ({ key, label: judgeFieldLabels[key] }));
 }
 
-export type MergedJudgeSchema = {
+type MergedJudgeSchema = {
   schema: Record<string, unknown>;
   warnings: string[];
 };
@@ -237,7 +236,7 @@ export function judgeMirrorProblems(value: Record<string, unknown>, schema: Reco
   return [];
 }
 
-export type SchemaIssue = { path: string; message: string };
+type SchemaIssue = { path: string; message: string };
 
 function typeMatches(type: string, value: unknown): boolean {
   switch (type) {
@@ -337,7 +336,7 @@ function listDecisions(decisions: JudgeDecision[]): string {
   return `${decisions.slice(0, -1).join(", ")}, or ${decisions[decisions.length - 1]}`;
 }
 
-export const judgeProtocolRules = [
+const judgeProtocolRules = [
   `Return exactly one decision: ${listDecisions(judgeDecisions)}.`,
   ...judgeDecisionSpecs.map((spec) => `${spec.decision} requires non-empty ${listFields(spec.required)}.`),
   "Do not return a bare decision without the required fields."
@@ -398,13 +397,10 @@ function stripJsonFence(text: string): string {
   return fence?.[1] ?? text;
 }
 
-export type StructuredParseResult<T> =
+type StructuredParseResult<T> =
   | { ok: true; data: T }
   | { ok: false; sawJson: boolean; error: string };
 
-export function parseStructuredObject(raw: string | undefined): StructuredParseResult<Record<string, unknown>> {
-  return parseStructuredJson(z.looseObject({}), raw);
-}
 
 function jsonCandidates(text: string): string[] {
   const trimmed = text.trim();

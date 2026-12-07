@@ -367,7 +367,6 @@ describe("backend agent sessions", () => {
       ...params,
       agent: "builder",
       task: "Task from Supervisor:\nEXECUTE_APPROVED_PLAN: implement.\n\nPrior output mentioned PLAN_ONLY.",
-      taskInstruction: "EXECUTE_APPROVED_PLAN: implement."
     });
 
     expect(options?.sandboxMode).toBe("workspace-write");
@@ -590,7 +589,6 @@ describe("backend agent sessions", () => {
       ...params,
       agent: "builder",
       task: "Task from Supervisor:\nEXECUTE_APPROVED_PLAN: implement.\n\nPrior output mentioned PLAN_ONLY.",
-      taskInstruction: "EXECUTE_APPROVED_PLAN: implement."
     });
 
     expect(permissionMode).toBe("acceptEdits");

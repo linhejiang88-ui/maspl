@@ -6,7 +6,6 @@ export type AgentRoleName = "supervisor" | "builder" | "critic" | "judge";
 export type AgentRunParams = {
   agent: AgentRoleName;
   task: string;
-  taskInstruction?: string;
   goal: string;
   workspace: string;
   workingDirectory: string;
