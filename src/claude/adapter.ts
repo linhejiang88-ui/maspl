@@ -1,3 +1,4 @@
+import { isRecord, toAgentName } from "../backend/agent-name.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
 import { loadClaudeSdk, type ClaudeSdkModule } from "./sdk-loader.js";
@@ -256,18 +257,6 @@ function extractResult(message: unknown): string | undefined {
   return typeof result === "string" ? result : undefined;
 }
 
-function toAgentName(agent: ClaudeAgentRunParams["agent"]): string {
-  switch (agent) {
-    case "supervisor":
-      return "Supervisor Agent";
-    case "builder":
-      return "Builder Agent";
-    case "critic":
-      return "Critic Agent";
-    case "judge":
-      return "Judge Agent";
-  }
-}
 
 function defaultToolsForAgent(agent: ClaudeAgentRunParams["agent"]): string[] {
   if (agent === "supervisor") {
@@ -297,9 +286,6 @@ function normalizeClaudeModel(model: string | undefined): string | undefined {
   return model === "inherit" ? undefined : model;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 function normalizeClaudeError(error: unknown): Error {
   if (error instanceof Error && error.name === "AbortError") {

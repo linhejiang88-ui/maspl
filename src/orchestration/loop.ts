@@ -1,3 +1,4 @@
+import { toAgentName } from "../backend/agent-name.js";
 import type { AgentBackend, AgentRoleName, AgentRunParams } from "../backend/types.js";
 import type { SessionLog } from "../logging/session-log.js";
 import type { AskHuman } from "../tools/ask-human.js";
@@ -801,19 +802,6 @@ ${message}
 
 Required handoff:
 Return control to Supervisor. Supervisor must ask the human to approve, deny, or modify the blocked action before retrying.`;
-}
-
-function toAgentName(agent: AgentRoleName): string {
-  switch (agent) {
-    case "supervisor":
-      return "Supervisor Agent";
-    case "builder":
-      return "Builder Agent";
-    case "critic":
-      return "Critic Agent";
-    case "judge":
-      return "Judge Agent";
-  }
 }
 
 function formatAgentOutputs(outputs: AgentOutput[]): string {

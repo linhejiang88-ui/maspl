@@ -1,3 +1,4 @@
+import { isRecord, toAgentName } from "../backend/agent-name.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
 import type { CodexSandboxMode } from "../types.js";
@@ -357,18 +358,6 @@ function networkAccessForAgent(params: Pick<CodexAgentRunParams, "agent" | "role
   return params.agent === "critic" || sandboxForAgent(params) !== "read-only";
 }
 
-function toAgentName(agent: CodexAgentRunParams["agent"]): string {
-  switch (agent) {
-    case "supervisor":
-      return "Supervisor Agent";
-    case "builder":
-      return "Builder Agent";
-    case "critic":
-      return "Critic Agent";
-    case "judge":
-      return "Judge Agent";
-  }
-}
 
 function normalizeItemStatus(status: unknown, fallback: "running" | "completed"): "running" | "completed" | "failed" {
   if (status === "completed") return "completed";
@@ -400,9 +389,6 @@ function isTurnStarted(event: unknown): boolean {
   return isRecord(event) && event.type === "turn.started";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
 function normalizeCodexError(error: unknown): Error {
   if (error instanceof Error && error.name === "AbortError") {
