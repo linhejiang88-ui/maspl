@@ -72,6 +72,7 @@ ${params.goal}
 
 ## Trace
 Agent flow is recorded in chronological order. Long input/output values are compressed with head and tail snippets.
+Handoff entries print the full dispatched context and returned output.
 
 `,
     "utf8"
@@ -279,6 +280,7 @@ Use the files, paths, and commands described in "Output And Usage" above. The fi
 }
 
 function formatTraceEntry(sequence: number, entry: AgentTraceEntry, traceLines: string[]): string {
+  const isHandoffFlow = entry.phase === "handoff" && Boolean(entry.fromAgent || entry.toAgent);
   const lines = [
     `\n### ${sequence}. ${entry.agent} ${entry.phase}${entry.status ? ` (${entry.status})` : ""}`,
     "",
@@ -293,11 +295,11 @@ function formatTraceEntry(sequence: number, entry: AgentTraceEntry, traceLines: 
   }
 
   if (entry.input !== undefined) {
-    lines.push("", "**Input**", "", fencedBlock(entry.input));
+    lines.push("", "**Input**", "", fencedBlock(entry.input, "", isHandoffFlow));
   }
 
   if (entry.output !== undefined) {
-    lines.push("", "**Output**", "", fencedBlock(entry.output));
+    lines.push("", "**Output**", "", fencedBlock(entry.output, "", isHandoffFlow));
   }
 
   if (entry.metadata !== undefined) {
@@ -313,9 +315,16 @@ function formatBracketLines(entry: AgentTraceEntry): string[] {
   const lines: string[] = [];
 
   if (entry.phase === "handoff" && (entry.fromAgent || entry.toAgent)) {
-    return [
+    const handoffLines = [
       formatBracketLine(time, entry.agent, "handoff", `${entry.fromAgent ?? "unknown"} -> ${entry.toAgent ?? "unknown"}`)
     ];
+    if (entry.input !== undefined) {
+      handoffLines.push(formatBracketLine(time, entry.agent, "input", previewValue(entry.input)));
+    }
+    if (entry.output !== undefined) {
+      handoffLines.push(formatBracketLine(time, entry.agent, "output", previewValue(entry.output)));
+    }
+    return handoffLines;
   }
 
   if (entry.status === "started") {
@@ -390,14 +399,17 @@ export function formatDisplayTimestamp(date: Date): string {
   return `${shanghaiTime.toISOString().replace("T", " ").slice(0, 19)}+08:00`;
 }
 
-function fencedBlock(value: unknown, language = ""): string {
-  const content = stringifyForLog(value);
+function fencedBlock(value: unknown, language = "", full = false): string {
+  const content = stringifyForLog(value, full);
   const fence = chooseFence(content);
   return `${fence}${language}\n${content}\n${fence}`;
 }
 
-function stringifyForLog(value: unknown): string {
+function stringifyForLog(value: unknown, full = false): string {
   const text = typeof value === "string" ? value : safeJsonStringify(value);
+  if (full) {
+    return text ?? String(value);
+  }
   return compressText(text ?? String(value), maxInlineChars);
 }
 

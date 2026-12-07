@@ -5,6 +5,8 @@ export type PermissionMode =
   | "bypassPermissions"
   | "plan";
 
+export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+
 export type AgentRole = {
   prompt: string;
   backend?: BackendName;
@@ -12,6 +14,8 @@ export type AgentRole = {
   maxTurns?: number;
   tools?: string[];
   permissionMode?: PermissionMode;
+  sandboxMode?: CodexSandboxMode;
+  outputSchema?: Record<string, unknown>;
 };
 
 export type NamedAgentRole = AgentRole & {
@@ -30,6 +34,8 @@ export type RolesConfig = {
     maxTurns: number;
     allowedTools: string[];
     disallowedTools: string[];
+    autoPassHuman: boolean;
+    requireUpstreamOutput: boolean;
   };
 };
 
@@ -43,6 +49,7 @@ export type RunOptions = {
   backend?: BackendName;
   maxTurns?: number;
   timeoutMs?: number;
+  autoPassHuman?: boolean;
 };
 
 export type RunResult = {

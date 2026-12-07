@@ -14,6 +14,7 @@ export type AgentRunParams = {
   log: SessionLog;
   maxTurns?: number;
   timeoutMs?: number;
+  outputSchema?: unknown;
 };
 
 export type AgentBackend = {

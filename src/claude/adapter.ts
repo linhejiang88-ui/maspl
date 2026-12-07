@@ -66,7 +66,8 @@ async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSession
       model: options.model,
       permissionMode: options.permissionMode,
       allowedTools: options.allowedTools,
-      resume: options.resume
+      resume: options.resume,
+      structuredOutput: params.outputSchema !== undefined
     });
 
     await params.log.registerAgentSession({

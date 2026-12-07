@@ -2,6 +2,23 @@ import type { AgentBackend, AgentRoleName } from "../backend/types.js";
 import type { SessionLog } from "../logging/session-log.js";
 import type { AskHuman } from "../tools/ask-human.js";
 import type { BackendName, RolesConfig } from "../types.js";
+import {
+  checkJudgeStructuredPayload,
+  dispatchJsonSchema,
+  dispatchOutputSchema,
+  dispatchProtocolInstruction,
+  formatSchemaIssues,
+  judgeBaseSchema,
+  judgeDecisionFields,
+  judgeDecisionSpecs,
+  judgeMirrorProblems,
+  judgeProtocolInstructionFor,
+  mergeJudgeSchema,
+  parseStructuredJson,
+  validateAgainstJsonSchema,
+  type JudgeDecision,
+  type JudgeValidation
+} from "./protocols.js";
 
 type DispatchAgent = AgentRoleName | "human" | "done";
 
@@ -16,13 +33,14 @@ type AgentOutput = {
   output: string | undefined;
 };
 
-type JudgeDecision = "SATISFIED" | "NOT_SATISFIED" | "NEED_HUMAN";
+type JudgeDecisionRecord = {
+  decision: JudgeDecision;
+  fields: Record<string, unknown>;
+};
 
-type JudgeValidation = {
-  decision: JudgeDecision | undefined;
-  passed: boolean;
-  missing: string[];
-  empty: string[];
+type JudgeCheckResult = {
+  record: JudgeDecisionRecord | undefined;
+  error: string;
 };
 
 export type RunOrchestrationParams = {
@@ -37,11 +55,13 @@ export type RunOrchestrationParams = {
   askHuman: AskHuman;
   maxTurns?: number;
   timeoutMs?: number;
+  autoPassHuman?: boolean;
 };
 
 export async function runOrchestration(params: RunOrchestrationParams): Promise<string | undefined> {
   const outputs: AgentOutput[] = [];
   const maxTurns = params.maxTurns ?? params.roles.runtime.maxTurns;
+  let latestJudgeDecision: JudgeDecisionRecord | undefined;
 
   await params.log.appendTrace({
     agent: "Supervisor Agent",
@@ -56,8 +76,19 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
     }
   });
 
+  const ignoredSchemaRoles = ignoredRoleOutputSchemas(params.roles);
+  if (ignoredSchemaRoles.length > 0) {
+    await params.log.appendTrace({
+      agent: "Runtime",
+      phase: "input",
+      status: "started",
+      summary: `Ignored outputSchema for ${ignoredSchemaRoles.join(", ")}: only the Judge verdict is machine-checked.`,
+      metadata: { ignoredOutputSchemaRoles: ignoredSchemaRoles }
+    });
+  }
+
   for (let step = 1; step <= maxTurns; step += 1) {
-    const dispatch = await requestDispatch(params, outputs, step);
+    const dispatch = await requestDispatch(params, outputs, step, latestJudgeDecision);
 
     if (dispatch.nextAgent === "done") {
       const finalResult = dispatch.task;
@@ -78,6 +109,23 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
         agent: "Human",
         task: dispatch.task,
         output: answer
+      });
+      continue;
+    }
+
+    const missingUpstream = validateDispatchPrerequisites(params, dispatch, outputs);
+    if (missingUpstream) {
+      await params.log.appendTrace({
+        agent: "Runtime",
+        phase: "error",
+        status: "failed",
+        summary: missingUpstream,
+        input: dispatch.task
+      });
+      outputs.push({
+        agent: "Runtime",
+        task: dispatch.task,
+        output: missingUpstream
       });
       continue;
     }
@@ -108,7 +156,8 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
         roles: params.roles,
         log: params.log,
         maxTurns: params.maxTurns,
-        timeoutMs: params.timeoutMs
+        timeoutMs: params.timeoutMs,
+        outputSchema: effectiveAgentOutputSchema(params, dispatch.nextAgent)
       });
     } catch (error) {
       if (!isPermissionBlockedError(error)) {
@@ -125,7 +174,17 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       output
     });
 
-    const runtimeFeedback = validateJudgeProtocol(dispatch, output) ?? validateMetricEvidenceClaim(dispatch, output);
+    let judgeRecord: JudgeDecisionRecord | undefined;
+    if (dispatch.nextAgent === "judge" && handoffStatus === "completed") {
+      const settled = await settleJudgeDecision(params, dispatch, outputs, output);
+      output = settled.output;
+      judgeRecord = settled.record;
+      if (judgeRecord) {
+        latestJudgeDecision = judgeRecord;
+      }
+    }
+
+    const runtimeFeedback = validateMetricEvidenceClaim(dispatch, judgeRecord, output);
     if (runtimeFeedback) {
       await params.log.appendTrace({
         agent: "Runtime",
@@ -150,7 +209,8 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       fromAgent: targetName,
       toAgent: "Supervisor Agent",
       input: dispatch.task,
-      output
+      output,
+      ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {})
     });
   }
 
@@ -177,6 +237,10 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
   });
   await params.log.writeResult(forcedFinal ?? "");
   return forcedFinal;
+}
+
+function ignoredRoleOutputSchemas(roles: RolesConfig): string[] {
+  return (["supervisor", "builder", "critic"] as AgentRoleName[]).filter((agent) => roles[agent].outputSchema);
 }
 
 function getAgentBackend(params: RunOrchestrationParams, agent: AgentRoleName): AgentBackend {
@@ -209,33 +273,191 @@ function effectiveWorkingDirectory(params: Pick<RunOrchestrationParams, "working
   return params.workingDirectory ?? params.workspace;
 }
 
-function validateJudgeProtocol(dispatch: Dispatch, output: string | undefined): string | undefined {
-  if (dispatch.nextAgent !== "judge") {
+// A Critic/Judge dispatch without its upstream agent output can only be answered from
+// invented results, so the Runtime rejects it instead of burning a review turn.
+function validateDispatchPrerequisites(
+  params: RunOrchestrationParams,
+  dispatch: Dispatch,
+  outputs: AgentOutput[]
+): string | undefined {
+  if (!params.roles.runtime.requireUpstreamOutput) {
     return undefined;
   }
 
-  const validation = validateJudgeOutput(output);
-  if (validation.passed) {
-    return undefined;
+  const hasAgent = (name: string) =>
+    outputs.some((entry) => entry.agent === name && (entry.output ?? "").trim().length > 0);
+
+  if (dispatch.nextAgent === "critic" && !hasAgent("Builder Agent")) {
+    return "Runtime blocked the Critic dispatch because no Builder Agent output exists in this run yet: there is no version, ENTRY_COMMAND, or artifact to review. Dispatch builder first and do not invent upstream agent output in the task.";
   }
 
-  return formatJudgeValidationFailure(validation);
+  if (dispatch.nextAgent === "judge" && !hasAgent("Builder Agent") && !hasAgent("Critic Agent")) {
+    return "Runtime blocked the Judge dispatch because neither Builder Agent nor Critic Agent has produced output in this run yet: there is nothing to judge. Dispatch builder first and do not invent upstream agent output in the task.";
+  }
+
+  return undefined;
 }
 
-function validateMetricEvidenceClaim(dispatch: Dispatch, output: string | undefined): string | undefined {
-  if (
-    dispatch.nextAgent !== "builder" &&
-    dispatch.nextAgent !== "critic" &&
-    dispatch.nextAgent !== "judge"
-  ) {
+// The Judge is the only role whose output is machine-checked: parse once, then reuse
+// the parsed decision for the schema check, the evidence gate, the log, and the next
+// dispatch prompt. A non-compliant verdict is re-requested once and then escalated.
+async function settleJudgeDecision(
+  params: RunOrchestrationParams,
+  dispatch: Dispatch,
+  outputs: AgentOutput[],
+  firstOutput: string | undefined
+): Promise<{ output: string | undefined; record: JudgeDecisionRecord | undefined }> {
+  const schema = mergeJudgeSchema(params.roles.judge.outputSchema).schema;
+  const firstCheck = checkJudgeOutput(firstOutput, schema);
+  if (firstCheck.record) {
+    return { output: firstOutput, record: firstCheck.record };
+  }
+
+  await recordJudgeProtocolFailure(params, dispatch, outputs, firstOutput, firstCheck.error);
+
+  const retryTask = buildJudgeRetryTask(firstOutput, firstCheck.error, schema);
+  let retryOutput: string | undefined;
+  try {
+    retryOutput = await getAgentBackend(params, "judge").runAgent({
+      agent: "judge",
+      task: retryTask,
+      taskInstruction: retryTask,
+      goal: params.goal,
+      workspace: params.workspace,
+      workingDirectory: effectiveWorkingDirectory(params),
+      roles: params.roles,
+      log: params.log,
+      maxTurns: params.maxTurns,
+      timeoutMs: params.timeoutMs,
+      outputSchema: schema
+    });
+  } catch (error) {
+    if (!isPermissionBlockedError(error)) {
+      throw error;
+    }
+    retryOutput = formatPermissionBlockedOutput(toAgentName("judge"), retryTask, error);
+  }
+
+  outputs.push({
+    agent: toAgentName("judge"),
+    task: retryTask,
+    output: retryOutput
+  });
+
+  const retryCheck = checkJudgeOutput(retryOutput, schema);
+  if (retryCheck.record) {
+    return { output: retryOutput, record: retryCheck.record };
+  }
+
+  await recordJudgeProtocolFailure(params, dispatch, outputs, retryOutput, retryCheck.error);
+
+  const question = buildJudgeEscalationQuestion(retryOutput, retryCheck.error);
+  const answer = await params.askHuman(question);
+  outputs.push({
+    agent: "Human",
+    task: question,
+    output: answer
+  });
+
+  return { output: retryOutput, record: undefined };
+}
+
+function checkJudgeOutput(output: string | undefined, schema: Record<string, unknown>): JudgeCheckResult {
+  const structured = parseStructuredJson(judgeBaseSchema, output);
+  if (!structured.ok) {
+    return {
+      record: undefined,
+      error: structured.sawJson
+        ? `Judge output was JSON that does not satisfy the required protocol: ${structured.error}`
+        : `Judge output is not a single JSON object: ${structured.error}`
+    };
+  }
+
+  const value = structured.data as Record<string, unknown>;
+  const check = checkJudgeStructuredPayload(structured.data);
+  if (!check.passed || !check.decision) {
+    return { record: undefined, error: formatJudgeValidationFailure(check) };
+  }
+
+  const issues = validateAgainstJsonSchema(schema, value);
+  if (issues.length > 0) {
+    return {
+      record: undefined,
+      error: `Judge output did not match the judge outputSchema. ${formatSchemaIssues(issues)}`
+    };
+  }
+
+  const contradictions = judgeMirrorProblems(value, schema);
+  if (contradictions.length > 0) {
+    return {
+      record: undefined,
+      error: `Judge output contradicts itself. ${contradictions.join("; ")}`
+    };
+  }
+
+  return { record: { decision: check.decision, fields: value }, error: "" };
+}
+
+async function recordJudgeProtocolFailure(
+  params: RunOrchestrationParams,
+  dispatch: Dispatch,
+  outputs: AgentOutput[],
+  output: string | undefined,
+  protocolError: string
+): Promise<void> {
+  const feedback = `Runtime blocked Judge approval because Judge output did not satisfy the required protocol. ${protocolError}`;
+  await params.log.appendTrace({
+    agent: "Runtime",
+    phase: "error",
+    status: "failed",
+    summary: feedback,
+    input: dispatch.task,
+    output
+  });
+  outputs.push({
+    agent: "Runtime",
+    task: dispatch.task,
+    output: feedback
+  });
+}
+
+function judgeDecisionMetadata(record: JudgeDecisionRecord): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  for (const { key } of judgeDecisionFields(record.decision)) {
+    fields[key] = record.fields[key];
+  }
+  return { judgeDecision: record.decision, judgeFields: fields };
+}
+
+function formatLatestJudgeDecision(record: JudgeDecisionRecord | undefined): string {
+  if (!record) {
+    return "";
+  }
+
+  const lines = [`Latest Judge decision: ${record.decision}`];
+  for (const { key, label } of judgeDecisionFields(record.decision)) {
+    const raw = record.fields[key];
+    const value = Array.isArray(raw) ? raw.join(" | ") : String(raw ?? "");
+    lines.push(`- ${label}: ${value.replace(/\s+/g, " ").trim().slice(0, 400)}`);
+  }
+  return lines.join("\n");
+}
+
+// Only an accepted SATISFIED verdict is an acceptance claim, so only that verdict is
+// policed for offline or estimated evidence. Builder and Critic prose is left alone.
+function validateMetricEvidenceClaim(
+  dispatch: Dispatch,
+  judgeRecord: JudgeDecisionRecord | undefined,
+  output: string | undefined
+): string | undefined {
+  if (dispatch.nextAgent !== "judge" || judgeRecord?.decision !== "SATISFIED") {
     return undefined;
   }
 
   const text = output ?? "";
   if (
     !claimsMetricTarget(text) ||
-    (!usesOfflineOrNoApiEvidence(text) && !usesUncomputedMetricEvidence(text)) ||
-    explicitlyRejectsMetricEvidence(text)
+    (!usesOfflineOrNoApiEvidence(text) && !usesUncomputedMetricEvidence(text))
   ) {
     return undefined;
   }
@@ -259,19 +481,46 @@ function usesUncomputedMetricEvidence(text: string): boolean {
   );
 }
 
-function explicitlyRejectsMetricEvidence(text: string): boolean {
-  return /\b(?:REVISE|NOT_SATISFIED|NEED_HUMAN|PERMISSION_BLOCKED|CLARIFICATION_BLOCKED|VALIDATION_BLOCKED)\b|不(?:应|能|可|可以)?(?:批准|通过|接受|完成|视为达标)|不能(?:批准|通过|接受|完成|视为达标)|未(?:达标|满足)|不可接受|需要人工|需要真实\s*API|必须(?:运行|调用).{0,20}真实\s*API/i.test(
-    text
-  );
+function buildJudgeRetryTask(
+  invalidOutput: string | undefined,
+  protocolError: string,
+  schema: Record<string, unknown>
+): string {
+  return `Your previous Judge output did not satisfy the required protocol.
+
+Previous output:
+${invalidOutput?.trim() ? invalidOutput.trim() : "(empty)"}
+
+Protocol error: ${protocolError}
+
+${judgeProtocolInstructionFor(schema)}`;
+}
+
+function buildJudgeEscalationQuestion(invalidOutput: string | undefined, protocolError: string): string {
+  return `Judge Agent did not return a protocol-compliant decision after a strengthened retry, so this run has no machine-checked verdict.
+
+Last Judge output:
+${invalidOutput?.trim() ? invalidOutput.trim() : "(empty)"}
+
+Protocol error: ${protocolError}
+
+Choose how to continue:
+1. Dispatch Judge again with the protocol restated.
+2. Let Supervisor continue from the existing Builder and Critic outputs without a Judge decision.
+3. End the run now and write the current state as the result.
+
+Default if blank: 1. Dispatch Judge again with the protocol restated.`;
 }
 
 async function requestDispatch(
   params: RunOrchestrationParams,
   outputs: AgentOutput[],
-  step: number
+  step: number,
+  latestJudgeDecision: JudgeDecisionRecord | undefined
 ): Promise<Dispatch> {
-  let task = buildDispatchTask(params, outputs, step);
+  let task = buildDispatchTask(params, outputs, step, latestJudgeDecision);
   let lastOutput = "";
+  let lastError = "";
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const backend = getAgentBackend(params, "supervisor");
@@ -285,14 +534,24 @@ async function requestDispatch(
       roles: params.roles,
       log: params.log,
       maxTurns: params.maxTurns,
-      timeoutMs: params.timeoutMs
+      timeoutMs: params.timeoutMs,
+      outputSchema: dispatchJsonSchema
     });
     lastOutput = dispatchText ?? "";
+
+    const structured = parseStructuredJson(dispatchOutputSchema, dispatchText);
+    if (structured.ok) {
+      return structured.data;
+    }
+    lastError = structured.error;
 
     const dispatch = parseDispatch(dispatchText);
     if (dispatch) {
       return dispatch;
     }
+    lastError = structured.sawJson
+      ? structured.error
+      : `${structured.error}; the legacy NEXT_AGENT/TASK line format was also invalid`;
 
     await params.log.appendTrace({
       agent: "Supervisor Agent",
@@ -301,32 +560,51 @@ async function requestDispatch(
       summary: "Supervisor dispatch output did not match the required protocol.",
       output: dispatchText
     });
-    task = buildDispatchRetryTask(lastOutput);
+    task = buildDispatchRetryTask(lastOutput, lastError);
   }
 
   throw new Error(`Supervisor returned invalid dispatch format after retry. Output: ${lastOutput}`);
 }
 
-function buildDispatchTask(params: RunOrchestrationParams, outputs: AgentOutput[], step: number): string {
-  return `Dispatch step ${step}.
+function buildDispatchTask(
+  params: RunOrchestrationParams,
+  outputs: AgentOutput[],
+  step: number,
+  latestJudgeDecision: JudgeDecisionRecord | undefined
+): string {
+  const humanInputNote = params.autoPassHuman
+    ? "Human input is auto-passed in this run: the Runtime answers a human dispatch with Default if blank (or the first option) instead of waiting for a person, so always include Default if blank and do not block on a real human answer."
+    : "When Human input is required, include the blocking question, numbered options with impact, and Default if blank.";
+  const sections = [
+    `Dispatch step ${step}.`,
+    "",
+    "Goal:",
+    params.goal,
+    "",
+    "Current working directory:",
+    effectiveWorkingDirectory(params),
+    "",
+    "MASPL workspace:",
+    params.workspace
+  ];
 
-Goal:
-${params.goal}
+  // The verdict is rendered ahead of the history so the Supervisor acts on a
+  // NOT_SATISFIED instead of scrolling for it; the Runtime still does not gate `done`.
+  const latestDecision = formatLatestJudgeDecision(latestJudgeDecision);
+  if (latestDecision) {
+    sections.push("", latestDecision);
+  }
 
-Current working directory:
-${effectiveWorkingDirectory(params)}
+  sections.push(
+    "",
+    "Agent outputs so far:",
+    formatAgentOutputs(outputs),
+    "",
+    `Decide the next agent and the exact task it should run. ${humanInputNote}`,
+    dispatchProtocolInstruction
+  );
 
-MASPL workspace:
-${params.workspace}
-
-Agent outputs so far:
-${formatAgentOutputs(outputs)}
-
-Decide the next agent and the exact task it should run. When Human input is required, include the blocking question, numbered options with impact, and Default if blank.
-Return only:
-NEXT_AGENT: builder | critic | judge | human | done
-TASK:
-...`;
+  return sections.join("\n");
 }
 
 function buildAgentTask(
@@ -335,7 +613,7 @@ function buildAgentTask(
   task: string,
   outputs: AgentOutput[]
 ): string {
-  const judgeProtocol = agent === "judge" ? `\n${buildJudgeProtocolInstruction()}\n` : "";
+  const protocol = buildAgentProtocolInstruction(params, agent);
   return `Goal:
 ${params.goal}
 
@@ -350,19 +628,31 @@ ${task}
 
 Agent outputs so far:
 ${formatAgentOutputs(outputs)}
-${judgeProtocol}
+${protocol ? `\n${protocol}\n` : ""}
 
 Follow your role prompt and return your result to Supervisor.`;
 }
 
-function buildJudgeProtocolInstruction(): string {
-  return `Judge protocol for this turn:
-- Return exactly one decision: SATISFIED, NOT_SATISFIED, or NEED_HUMAN.
-- SATISFIED must include a non-empty Reason.
-- NOT_SATISFIED must include non-empty Reason, Modification direction, and Instruction to Supervisor.
-- NEED_HUMAN must include non-empty Reason, Question, Options with numbered choices and impacts,
-  Default if blank, and Instruction to Supervisor.
-- Do not return a bare decision without the required fields.`;
+// Only the Judge verdict is machine-checked, so only the Judge task carries a return
+// protocol. Builder and Critic write freely and are normalized by the Judge.
+function buildAgentProtocolInstruction(
+  params: RunOrchestrationParams,
+  agent: AgentRoleName
+): string | undefined {
+  if (agent !== "judge") {
+    return undefined;
+  }
+  return judgeProtocolInstructionFor(mergeJudgeSchema(params.roles.judge.outputSchema).schema);
+}
+
+function effectiveAgentOutputSchema(
+  params: RunOrchestrationParams,
+  agent: AgentRoleName
+): unknown | undefined {
+  if (agent !== "judge") {
+    return undefined;
+  }
+  return mergeJudgeSchema(params.roles.judge.outputSchema).schema;
 }
 
 function buildForcedFinalTask(outputs: AgentOutput[]): string {
@@ -373,13 +663,17 @@ Agent outputs:
 ${formatAgentOutputs(outputs)}`;
 }
 
-function buildDispatchRetryTask(invalidOutput: string): string {
+function buildDispatchRetryTask(invalidOutput: string, parseError: string): string {
   return `Your previous dispatch did not match the required protocol.
 
 Previous output:
 ${invalidOutput || "(empty)"}
 
-Return only this exact format:
+Protocol error: ${parseError}
+
+${dispatchProtocolInstruction}
+
+If you cannot produce JSON, fall back to the exact legacy line format instead:
 NEXT_AGENT: builder | critic | judge | human | done
 TASK:
 ...`;
@@ -399,76 +693,13 @@ function parseDispatch(value: string | undefined): Dispatch | undefined {
   };
 }
 
-function validateJudgeOutput(output: string | undefined): JudgeValidation {
-  const text = output ?? "";
-  const decision = parseJudgeDecision(text);
-  const requiredFields = requiredJudgeFields(decision);
-  const missing = requiredFields.filter((field) => extractLabeledField(text, field) === undefined);
-  const empty = requiredFields.filter((field) => {
-    const value = extractLabeledField(text, field);
-    return value !== undefined && value.trim().length === 0;
-  });
-
-  return {
-    decision,
-    passed: decision !== undefined && missing.length === 0 && empty.length === 0,
-    missing,
-    empty
-  };
-}
-
-function parseJudgeDecision(text: string): JudgeDecision | undefined {
-  const match = text.match(/^\s*(SATISFIED|NOT_SATISFIED|NEED_HUMAN)\b/i);
-  return match?.[1]?.toUpperCase() as JudgeDecision | undefined;
-}
-
-function requiredJudgeFields(decision: JudgeDecision | undefined): string[] {
-  switch (decision) {
-    case "SATISFIED":
-      return ["Reason"];
-    case "NOT_SATISFIED":
-      return ["Reason", "Modification direction", "Instruction to Supervisor"];
-    case "NEED_HUMAN":
-      return ["Reason", "Question", "Options", "Default if blank", "Instruction to Supervisor"];
-    default:
-      return ["Decision"];
-  }
-}
-
-function extractLabeledField(text: string, field: string): string | undefined {
-  const fieldPattern = [
-    "Reason",
-    "Modification direction",
-    "Instruction to Supervisor",
-    "Question",
-    "Options",
-    "Default if blank"
-  ]
-    .map(escapeRegExp)
-    .join("|");
-  const pattern = new RegExp(`^${escapeRegExp(field)}:\\s*([\\s\\S]*?)(?=^(${fieldPattern}):\\s*|\\s*$)`, "im");
-  const labeled = text.match(pattern)?.[1]?.trim();
-  if (labeled !== undefined) {
-    return labeled;
-  }
-
-  if (field === "Reason") {
-    const inlineReason = text.match(
-      /^\s*(?:SATISFIED|NOT_SATISFIED|NEED_HUMAN)\b\s+Reason:\s*([\s\S]*?)(?=^(${fieldPattern}):\s*|\s*$)/im
-    )?.[1]?.trim();
-    if (inlineReason !== undefined) {
-      return inlineReason;
-    }
-  }
-
-  return undefined;
-}
-
 function formatJudgeValidationFailure(validation: JudgeValidation): string {
-  const parts = ["Runtime blocked Judge approval because Judge output did not satisfy the required protocol."];
   if (!validation.decision) {
-    parts.push("Missing decision: SATISFIED, NOT_SATISFIED, or NEED_HUMAN.");
+    const decisions = judgeDecisionSpecs.map((spec) => spec.decision).join(", ");
+    return `Missing decision: expected one of ${decisions}. ${validation.missing.join("; ")}`;
   }
+
+  const parts: string[] = [];
   if (validation.missing.length > 0) {
     parts.push(`Missing fields: ${validation.missing.join(", ")}.`);
   }
@@ -476,10 +707,6 @@ function formatJudgeValidationFailure(validation: JudgeValidation): string {
     parts.push(`Empty fields: ${validation.empty.join(", ")}.`);
   }
   return parts.join(" ");
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function isPermissionBlockedError(error: unknown): boolean {

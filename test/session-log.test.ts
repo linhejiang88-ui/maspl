@@ -59,7 +59,10 @@ describe("createSessionLog", () => {
     expect(content).not.toMatch(/- \[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/);
     expect(content).not.toMatch(/- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z\]/);
     expect(content).toMatch(/- time: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00/);
-    expect(content).toContain("[compressed: omitted");
+    expect(content).toContain(`head-${"x".repeat(4_000)}-tail`);
+    expect(content).not.toContain("[compressed: omitted");
+    expect(content).toContain("]-[Supervisor Agent]-[input]-[head-x");
+    expect(content).toContain("]-[Supervisor Agent]-[output]-[critic done");
     expect(content).toContain("````");
 
     const result = await readFile(log.resultPath, "utf8");

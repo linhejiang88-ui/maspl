@@ -33,6 +33,7 @@ program
   .option("-b, --backend <backend>", "override all agent backends: claude or codex", parseBackend)
   .option("--max-turns <number>", "override runtime max turns", parsePositiveInt)
   .option("--timeout-ms <number>", "override runtime timeout in milliseconds", parsePositiveInt)
+  .option("--auto-pass-human", "do not interrupt for NEED_HUMAN: answer with the default assumption and keep running")
   .action(
     async (options: {
       taskName: string;
@@ -41,6 +42,7 @@ program
       backend?: BackendName;
       maxTurns?: number;
       timeoutMs?: number;
+      autoPassHuman?: boolean;
     }) => {
       const result = await runMaspl({
         taskName: options.taskName,
@@ -48,7 +50,8 @@ program
         rolesPath: options.roles,
         backend: options.backend,
         maxTurns: options.maxTurns,
-        timeoutMs: options.timeoutMs
+        timeoutMs: options.timeoutMs,
+        autoPassHuman: options.autoPassHuman
       });
 
       console.log(`Run ${result.runId} finished.`);

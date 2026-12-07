@@ -1,3 +1,42 @@
+import { judgeDecisionSpecs } from "../orchestration/protocols.js";
+
+function indentBlock(text: string, spaces: number): string {
+  const pad = " ".repeat(spaces);
+  return text
+    .split("\n")
+    .map((line) => (line.length > 0 ? `${pad}${line}` : line))
+    .join("\n");
+}
+
+// The Judge contract is defined once, as the decision table in protocols.ts; the shipped
+// prompt quotes JSON examples derived from that table instead of a hand-copied fourth one.
+const judgeProtocolSection = [
+  "Required output protocol for every turn. The Runtime machine-checks exactly one JSON object",
+  "and nothing else: an invalid verdict is retried once in this same Judge session, and a second",
+  "invalid answer is escalated to the human instead of being read as approval. A line-based",
+  "verdict such as a bare SATISFIED followed by Reason: labels is not a valid decision.",
+  "",
+  ...judgeDecisionSpecs.flatMap((spec, index) =>
+    index === 0
+      ? [`${spec.decision}:`, JSON.stringify(spec.example)]
+      : ["OR", "", `${spec.decision}:`, JSON.stringify(spec.example)]
+  )
+];
+
+const judgeProtocolInstruction = indentBlock(judgeProtocolSection.join("\n"), 4);
+
+const projectDisciplineSection = [
+  "Project deliverables:",
+  "- The user goal defines the deliverable. Report concrete file paths and, for eval-style goals,",
+  "  the actual full-eval numbers in the final result.",
+  "- Builder and Critic write free-form prose; only the Supervisor dispatch and the Judge verdict",
+  "  are machine-checked. The Judge normalizes prose into that verdict, so neither role invents one.",
+  "- The Runtime knows no project paths or thresholds. Data visibility rules, acceptance numbers,",
+  "  version stamping, and budgets live in the goal text, task.yaml, and these role prompts."
+].join("\n");
+
+const projectDisciplineInstruction = indentBlock(projectDisciplineSection, 4);
+
 export const defaultRolesYaml = `version: 1
 
 supervisor:
@@ -19,12 +58,12 @@ supervisor:
     - Dispatch Builder with one self-contained task: scope, expected files or artifacts, and how to
       verify it. Builder carries the task out directly; there is no separate planning mode.
     - When the goal is broad, ambiguous, exploratory, high-risk, or multi-step, first dispatch
-      NEXT_AGENT: human to settle audience, output format, scope, and success criteria, then
+      nextAgent "human" to settle audience, output format, scope, and success criteria, then
       dispatch Builder with that settled scope.
     - Before dispatching Builder for destructive, irreversible, or externally visible changes,
-      confirm the scope with the human via NEXT_AGENT: human.
+      confirm the scope with the human via nextAgent "human".
     - If Judge returns NOT_SATISFIED, send the instruction back to Builder Agent.
-    - If Judge returns NEED_HUMAN, return NEXT_AGENT: human with the question in TASK.
+    - If Judge returns NEED_HUMAN, return nextAgent "human" with the question in task.
     - If any agent returns CLARIFICATION_BLOCKED, do not guess or continue the blocked plan.
       Ask the human to choose or clarify the blocking scope/correctness decision before dispatching again.
     - If any agent returns PERMISSION_BLOCKED, do not retry the blocked action directly.
@@ -78,8 +117,10 @@ builder:
       local-only rules, or reduced-scope execution unless the human explicitly approved
       that fallback after the blockage.
 
+${projectDisciplineInstruction}
+
 critic:
-  backend: claude
+  backend: codex
   model: inherit
   permissionMode: acceptEdits
   description: Clarifies the user problem, challenges Builder scope, and runs concrete validation as a skeptic.
@@ -140,11 +181,18 @@ critic:
       justify APPROVE.
 
     Output guidance:
-    - Write naturally; Runtime does not require fixed Critic output sections.
+    - Write naturally; the Runtime does not validate Critic output format and will not
+      reject feedback for missing sections or a missing JSON object.
+    - Judge Agent will normalize your feedback into the final machine-checked decision, so
+      every command and number you rely on has to appear in your text.
+    - Always report: the exact commands you ran, the full-eval numbers (not sampled or
+      estimated), per-class metrics for multi-class work, and error attribution read from
+      sampled wrong cases.
     - Do not reply with a generic agreement.
     - Make your point of view explicit: concerns, missing decisions, scope reductions,
       concrete validation ideas, and whether the plan/result looks ready for Judge.
-    - Judge Agent will normalize your feedback into the final machine-checked decision.
+
+${projectDisciplineInstruction}
 
     Focus on correctness, missing tests, behavioral regressions,
     unclear assumptions, and maintainability. Return concise findings first.
@@ -165,9 +213,12 @@ judge:
 
     Compare the user goal, Builder Agent output, Critic Agent feedback, and Human input.
     Normalize the different agent conclusions into a single machine-checked decision.
-    Decide exactly one:
-    - SATISFIED: the result meets the goal.
+    Critic reports free-form prose: read the commands, full-eval numbers, per-class metrics,
+    and error attribution out of that prose. Numbers you cannot find in Critic output, or
+    numbers labeled sampled, estimated, offline, or dry-run, are not acceptance evidence.
+    Decide exactly one, listed with the non-passing verdict first on purpose:
     - NOT_SATISFIED: more Builder work is required.
+    - SATISFIED: the result meets the goal.
     - NEED_HUMAN: the unresolved point requires human judgment.
 
     Prefer SATISFIED only when the Critic feedback does not identify unresolved
@@ -185,27 +236,9 @@ judge:
     Prefer NEED_HUMAN when an agent returns PERMISSION_BLOCKED and human approval is required.
     Prefer NEED_HUMAN after 3 unsuccessful improvement rounds or when the remaining issue is a user preference.
 
-    Required output protocol:
-    SATISFIED
-    Reason: <non-empty reason>
+${projectDisciplineInstruction}
 
-    OR
-
-    NOT_SATISFIED
-    Reason: <why the goal or plan is not satisfied>
-    Modification direction: <what must change and why>
-    Instruction to Supervisor: <specific next instruction, usually dispatch Builder or Critic with the missing work>
-
-    OR
-
-    NEED_HUMAN
-    Reason: <why human judgment is required>
-    Question: <blocking question>
-    Options:
-    1. <option and impact>
-    2. <option and impact>
-    Default if blank: <default assumption>
-    Instruction to Supervisor: Ask the human before continuing.
+${judgeProtocolInstruction}
 
 runtime:
   backend: codex
@@ -220,4 +253,13 @@ runtime:
     - MultiEdit
     - Write
   disallowedTools: []
+  # When true, a dispatch to human (Judge NEED_HUMAN) never opens an interactive prompt.
+  # The Runtime answers with the question's Default if blank (or its first numbered option)
+  # and keeps running. Meant for unattended runs and tests, not for real acceptance gates.
+  autoPassHuman: false
+  # When true, the Runtime blocks a Critic dispatch that has no Builder output to review
+  # and a Judge dispatch with neither Builder nor Critic output, so the Supervisor cannot
+  # invent upstream results. Off by default to keep the loop generic; on for the
+  # builder -> critic -> judge examples in examples/.
+  requireUpstreamOutput: false
 `;

@@ -34,7 +34,19 @@ MASPL has only two configuration surfaces:
 
 Backends are local execution adapters. MASPL reuses the local CLI environment, authentication, workspace, and permissions instead of managing a remote agent runtime. Codex is integrated through the [Codex SDK](https://github.com/openai/codex/tree/main/sdk); Claude is integrated through the local Claude Code CLI/SDK environment.
 
-The default roles use Codex for Supervisor, Builder, and Judge, and Claude for Critic. Passing `--backend claude` or `--backend codex` overrides all agent-level backend settings for that run.
+The default roles run every agent (Supervisor, Builder, Critic, and Judge) on Codex. The Claude backend is still supported per role (`backend: claude` in `agentroles.yaml`) or for a whole run via `--backend claude` / `--backend codex`, which overrides all agent-level backend settings for that run.
+
+### Codex sandbox
+
+The Codex backend picks a sandbox from the role config: `permissionMode: plan` → `read-only`, `permissionMode: bypassPermissions` → `danger-full-access`, anything else → `workspace-write`. A role can also set `sandboxMode: read-only | workspace-write | danger-full-access` explicitly.
+
+Both `read-only` and `workspace-write` need Linux unprivileged user namespaces (`bwrap`). On containers that forbid them (DSW images, many Kubernetes nodes, Debian without `kernel.unprivileged_userns_clone=1`), every command fails with `bwrap: No permissions to create a new namespace`, so not even `cat` runs and Builder/Critic cannot produce real results. On such hosts, switch the whole run to a sandbox that does not need namespaces:
+
+```bash
+MASPL_CODEX_SANDBOX=danger-full-access node dist/cli.js run ...
+```
+
+The variable overrides every role sandbox, including `read-only`, so per-role sandbox isolation degrades to prompt-level constraints. Use it only when the host cannot create a sandbox at all.
 
 ## Install
 
@@ -81,7 +93,10 @@ Useful options:
 ```bash
 --max-turns 30
 --timeout-ms 1800000
+--auto-pass-human
 ```
+
+`--auto-pass-human` is for tests and unattended runs: when the Judge returns `NEED_HUMAN` and the Supervisor routes to `nextAgent: "human"`, no interactive prompt opens. The Runtime answers with the `Default if blank` assumption (or the first option) and continues, recording the answer in history with an `AUTO-PASS` marker. The same switch can be pinned in `agentroles.yaml` as `runtime.autoPassHuman: true`; the CLI flag wins.
 
 `--task-name` is required and must be a single path segment. By default, MASPL writes run state inside:
 
@@ -94,29 +109,33 @@ Useful options:
 ```mermaid
 flowchart TD
   User["User Goal"] --> Supervisor["Supervisor Agent"]
-  Supervisor -->|"NEXT_AGENT: builder\nTASK: implement"| Builder["Builder Agent"]
+  Supervisor -->|"nextAgent=builder, task=implement"| Builder["Builder Agent"]
   Builder -->|"result, changed files, verification"| Supervisor
-  Supervisor -->|"NEXT_AGENT: critic\nTASK: review Builder output"| Critic["Critic Agent"]
+  Supervisor -->|"nextAgent=critic, task=review Builder output"| Critic["Critic Agent"]
   Critic -->|"findings, risks, objections"| Supervisor
-  Supervisor -->|"NEXT_AGENT: judge\nTASK: decide satisfaction"| Judge["Judge Agent"]
+  Supervisor -->|"nextAgent=judge, task=decide satisfaction"| Judge["Judge Agent"]
   Judge -->|"SATISFIED / NOT_SATISFIED / NEED_HUMAN"| Supervisor
-  Supervisor -->|"NEXT_AGENT: human"| Human["Human"]
+  Supervisor -->|"nextAgent=human"| Human["Human"]
   Human -->|"answer"| Supervisor
-  Supervisor -->|"NEXT_AGENT: done"| Result["Result Artifact"]
+  Supervisor -->|"nextAgent=done"| Result["Result Artifact"]
 ```
 
 The Runtime only parses Supervisor dispatch:
 
 ```text
-NEXT_AGENT: builder | critic | judge | human | done
-TASK:
-<task for the selected agent>
+{"nextAgent":"builder | critic | judge | human | done","task":"<task for the selected agent>"}
 ```
 
-Invalid dispatch is retried once. If it is still invalid, the run fails instead of silently treating the task as complete.
+The dispatch format is machine-checked against a JSON Schema that the Runtime injects into every dispatch turn and passes to the Codex backend as `outputSchema` for constrained decoding; the legacy `NEXT_AGENT:`/`TASK:` line format is still accepted as a fallback. Invalid dispatch is retried once. If it is still invalid, the run fails instead of silently treating the task as complete.
 
-The dispatch prompt the Runtime sends to the Supervisor is a minimal task: step number, user goal, current working directory, MASPL workspace, prior agent outputs, and the return protocol. Role behaviour lives in the `agentroles.yaml` prompts; the Runtime no longer infers an execution mode from task text and ships no "plan first, approve, then execute" gate. When a human decision is needed, the Supervisor routes it through `NEXT_AGENT: human`.
+The dispatch prompt the Runtime sends to the Supervisor is a minimal task: step number, user goal, current working directory, MASPL workspace, the most recent parsed Judge verdict (only once this run has a compliant one, rendered before `Agent outputs so far:`), prior agent outputs, and the return protocol. Role behaviour lives in the `agentroles.yaml` prompts; the Runtime no longer infers an execution mode from task text and ships no "plan first, approve, then execute" gate. When a human decision is needed, the Supervisor routes it through `nextAgent: "human"`.
 
+Only the Judge verdict is machine-checked:
+
+- Judge: a single JSON object and nothing else; line-based verdicts such as a bare `SATISFIED` followed by `Reason:` labels are no longer parsed. The built-in decision table defines the required fields per decision: `SATISFIED` needs `reason`; `NOT_SATISFIED` needs `reason`, `modificationDirection`, `instructionToSupervisor`; `NEED_HUMAN` needs `reason`, `question`, `options`, `defaultIfBlank`, `instructionToSupervisor`. When a verdict is invalid the Runtime retries once inside the same Judge session with the protocol error attached; if the second answer is still invalid it escalates to the human with a numbered question ("dispatch Judge again / let the Supervisor continue with what exists / finish as-is") plus a `Default if blank`. Both invalid outputs and the protocol error stay in the history, and with `autoPassHuman` the escalation is answered from `Default if blank` without ever counting as a passing verdict.
+- Builder and Critic: free-form prose. The Runtime never rejects their output for format reasons; output presence alone feeds `requireUpstreamOutput`. The Judge normalizes Critic prose into the verdict, so the Critic prompt keeps soft requirements: the commands actually run, real full-eval numbers, per-class metrics, and error attribution from sampled wrong cases.
+- `outputSchema` applies to `judge` only: the Runtime merges the built-in decision table with `roles.judge.outputSchema` into one schema used for prompt injection, Codex structured output, and response validation. Built-in fields cannot be dropped or retyped by extras; conflicts keep the built-in definition and log a warning. An `outputSchema` on `builder` or `critic` is ignored without failing config loading, and the run records a warning trace.
+- Both eval examples dropped the Critic `outputSchema`, and `evalStatus` is now a prose convention word. `examples/simple_chinese_emo` still adds judge project extras (`adoptedVersion`, `round`, `metrics`, `satisfiedResult`, `requiredAction`), and a declared `satisfiedResult` is validated against `decision`.
 ## Output
 
 Agents run in the directory where you start `maspl run`. MASPL writes run state and the internal `result.md` inside the MASPL artifact workspace:
@@ -139,10 +158,14 @@ The model's final conclusion document is also written to the MASPL artifact work
 
 ## Notes
 
-- `runtime.allowedTools` is a hard allowlist. Agent role tools are intersected with it before backend execution.
+- `runtime.allowedTools` is a hard allowlist, but only the Claude backend enforces it: role tools are intersected with the allowlist before being handed to the Claude Agent SDK. The Codex SDK takes no tool allowlist, so the Codex backend constrains capability through `sandboxMode` (see above).
+- With `runtime.requireUpstreamOutput: true` the Runtime rejects a Critic dispatch while no Builder output exists and a Judge dispatch while neither Builder nor Critic output exists, and feeds the protocol error back to the Supervisor so it cannot review invented upstream results. It defaults to `false` and is enabled in `examples/simple_chinese_emo`.
 - Builder is the only role intended to modify the workspace.
-- Human-in-the-Loop uses `NEXT_AGENT: human`; no backend-specific human MCP tool is required, and the Runtime never injects its own execution-approval question.
-- Judge output must follow the `SATISFIED` / `NOT_SATISFIED` / `NEED_HUMAN` protocol; missing fields are sent back to the Supervisor for re-dispatch.
+- Human-in-the-Loop uses `nextAgent: "human"`; no backend-specific human MCP tool is required. The Runtime never injects execution-approval questions: the human channel opens only for a Supervisor `human` dispatch or after two invalid Judge verdicts.
+- With `--auto-pass-human` (or `runtime.autoPassHuman: true`) human confirmation auto-passes: `nextAgent: "human"` never interrupts the run, and the session log records the default assumption used behind an `AUTO-PASS` marker.
+
+  The default answer is read from the real option list in the question: the numbered list under an `选项:` / `Options:` heading wins, otherwise the last numbered list. The default entry is resolved in order `defaultIfBlank` → a `Default if blank: …` line → an inline `（Default if blank）` annotation on an option → `留空视为选项 N`, and finally the first option.
+- Judge output must be a single JSON object satisfying the built-in decision table; invalid output is retried once in the same session and then escalated to the human. It is never treated as a pass and never aborts the run. Builder and Critic output is not format-validated.
 - Gateway integrations such as Feishu or Telegram are not part of the MVP.
 
 ## Example

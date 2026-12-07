@@ -200,7 +200,94 @@ describe("backend agent sessions", () => {
     expect(options?.networkAccessEnabled).toBe(true);
   });
 
-  it("runs Codex agents from the provided working directory", async () => {
+  it("honors the role sandboxMode when starting a Codex thread", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-role-sandbox-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+
+    let options: Record<string, unknown> | undefined;
+    const sdk: CodexSdkModule = {
+      Codex: class {
+        startThread(threadOptions?: Record<string, unknown>) {
+          options = threadOptions;
+          return codexThread("role-sandbox-thread", "implemented");
+        }
+      }
+    };
+
+    const backend = createCodexBackend(sdk);
+    const params = await createParams(workspace);
+    const roles = parseRolesConfig(
+      defaultRolesYaml.replace("builder:\n  backend: codex", "builder:\n  backend: codex\n  sandboxMode: danger-full-access")
+    );
+
+    await backend.runAgent({ ...params, roles, agent: "builder", task: "builder task" });
+
+    expect(options?.sandboxMode).toBe("danger-full-access");
+    expect(options?.networkAccessEnabled).toBe(true);
+  });
+
+  it("applies MASPL_CODEX_SANDBOX to every Codex agent and logs the override", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-sandbox-env-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+
+    const started: Array<Record<string, unknown>> = [];
+    let threadIndex = 0;
+    const sdk: CodexSdkModule = {
+      Codex: class {
+        startThread(threadOptions?: Record<string, unknown>) {
+          started.push(threadOptions ?? {});
+          threadIndex += 1;
+          return codexThread(`sandbox-env-thread-${threadIndex}`, "ok");
+        }
+      }
+    };
+
+    const backend = createCodexBackend(sdk);
+    const params = await createParams(workspace);
+    process.env.MASPL_CODEX_SANDBOX = "danger-full-access";
+
+    try {
+      await backend.runAgent({ ...params, agent: "supervisor", task: "dispatch" });
+      await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
+    } finally {
+      delete process.env.MASPL_CODEX_SANDBOX;
+    }
+
+    expect(started.map((option) => option.sandboxMode)).toEqual([
+      "danger-full-access",
+      "danger-full-access"
+    ]);
+
+    const session = await readFile(params.log.path, "utf8");
+    expect(session).toContain('"sandboxModeOverride": "danger-full-access"');
+  });
+
+  it("rejects an invalid MASPL_CODEX_SANDBOX value", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-sandbox-bad-env-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+
+    const sdk: CodexSdkModule = {
+      Codex: class {
+        startThread() {
+          return codexThread("sandbox-bad-env-thread", "ok");
+        }
+      }
+    };
+
+    const backend = createCodexBackend(sdk);
+    const params = await createParams(workspace);
+    process.env.MASPL_CODEX_SANDBOX = "no-sandbox";
+
+    try {
+      await expect(backend.runAgent({ ...params, agent: "builder", task: "builder task" })).rejects.toThrow(
+        /MASPL_CODEX_SANDBOX must be one of/
+      );
+    } finally {
+      delete process.env.MASPL_CODEX_SANDBOX;
+    }
+  });
+
+    it("runs Codex agents from the provided working directory", async () => {
     const workspace = path.join("/private/tmp", `maspl-codex-working-dir-${process.pid}`);
     const workingDirectory = path.join(workspace, "project");
     await mkdir(workingDirectory, { recursive: true });
@@ -641,3 +728,49 @@ function codexThread(id: string, text: string) {
     }
   };
 }
+
+describe("codex structured output", () => {
+  it("passes outputSchema through to the Codex turn options", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-output-schema-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const turnOptions: Array<Record<string, unknown> | undefined> = [];
+    const sdk: CodexSdkModule = {
+      Codex: class {
+        startThread() {
+          return {
+            id: "thread-schema",
+            async runStreamed(_input: string, options?: Record<string, unknown>) {
+              turnOptions.push(options);
+              return {
+                events: asyncIterable([
+                  {
+                    type: "item.completed",
+                    item: {
+                      id: "msg-schema",
+                      type: "agent_message",
+                      text: '{"nextAgent":"done","task":"ok"}'
+                    }
+                  }
+                ])
+              };
+            }
+          };
+        }
+      }
+    };
+
+    const backend = createCodexBackend(sdk);
+    const params = await createParams(workspace);
+    const outputSchema = { type: "object", properties: { nextAgent: { type: "string" } }, required: ["nextAgent"] };
+
+    const output = await backend.runAgent({
+      ...params,
+      agent: "supervisor",
+      task: "dispatch",
+      outputSchema
+    });
+
+    expect(output).toBe('{"nextAgent":"done","task":"ok"}');
+    expect(turnOptions[0]).toMatchObject({ outputSchema });
+  });
+});

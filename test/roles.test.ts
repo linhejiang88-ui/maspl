@@ -39,7 +39,7 @@ describe("parseRolesConfig", () => {
     expect(config.supervisor.tools).toEqual([]);
     expect(config.supervisor.backend).toBe("codex");
     expect(config.builder.backend).toBe("codex");
-    expect(config.critic.backend).toBe("claude");
+    expect(config.critic.backend).toBe("codex");
     expect(config.judge.backend).toBe("codex");
     expect(config.runtime.allowedTools).toContain("Read");
     expect(config.runtime.allowedTools).not.toContain("mcp__maspl__ask_human");
@@ -59,7 +59,7 @@ describe("parseRolesConfig", () => {
 
     const config = parseRolesConfig(defaultRolesYaml);
     expect(config.supervisor.prompt).toContain("there is no separate planning mode");
-    expect(config.supervisor.prompt).toContain("NEXT_AGENT: human");
+    expect(config.supervisor.prompt).toContain('nextAgent "human"');
     expect(config.judge.prompt).not.toContain("PLAN_ONLY");
   });
 
@@ -102,9 +102,9 @@ reviewer:
   prompt: reviewer agent
 `);
 
-    expect(config.judge.prompt).toContain("Modification direction");
-    expect(config.judge.prompt).toContain("Default if blank");
-    expect(config.judge.prompt).toContain("Instruction to Supervisor");
+    expect(config.judge.prompt).toContain("modificationDirection");
+    expect(config.judge.prompt).toContain("defaultIfBlank");
+    expect(config.judge.prompt).toContain("instructionToSupervisor");
   });
 
   it("fills default per-agent backends when omitted", () => {
@@ -125,7 +125,166 @@ judge:
 
     expect(config.supervisor.backend).toBe("codex");
     expect(config.builder.backend).toBe("codex");
-    expect(config.critic.backend).toBe("claude");
+    expect(config.critic.backend).toBe("codex");
     expect(config.judge.backend).toBe("codex");
+  });
+
+  it("defaults the NEED_HUMAN auto-pass switch to off and parses runtime.autoPassHuman", () => {
+    expect(parseRolesConfig(defaultRolesYaml).runtime.autoPassHuman).toBe(false);
+
+    const config = parseRolesConfig(`
+runtime:
+  autoPassHuman: true
+supervisor:
+  description: dispatch
+  prompt: supervisor
+builder:
+  description: execute
+  prompt: builder
+critic:
+  description: critic
+  prompt: critic
+judge:
+  description: judge
+  prompt: judge
+`);
+
+    expect(config.runtime.autoPassHuman).toBe(true);
+  });
+
+  it("defaults the upstream-output gate to off and parses runtime.requireUpstreamOutput", () => {
+    expect(parseRolesConfig(defaultRolesYaml).runtime.requireUpstreamOutput).toBe(false);
+
+    const config = parseRolesConfig(`
+runtime:
+  requireUpstreamOutput: true
+supervisor:
+  description: dispatch
+  prompt: supervisor
+builder:
+  description: execute
+  prompt: builder
+critic:
+  description: critic
+  prompt: critic
+judge:
+  description: judge
+  prompt: judge
+`);
+
+    expect(config.runtime.requireUpstreamOutput).toBe(true);
+  });
+
+  it("parses an optional role sandboxMode", () => {
+    const config = parseRolesConfig(`
+supervisor:
+  description: dispatch
+  prompt: supervisor
+builder:
+  description: execute
+  prompt: builder
+  permissionMode: acceptEdits
+  sandboxMode: danger-full-access
+critic:
+  description: critic
+  prompt: critic
+judge:
+  description: judge
+  prompt: judge
+`);
+
+    expect(config.builder.sandboxMode).toBe("danger-full-access");
+    expect(config.critic.sandboxMode).toBeUndefined();
+
+    expect(() =>
+      parseRolesConfig(`
+supervisor:
+  description: dispatch
+  prompt: supervisor
+builder:
+  description: execute
+  prompt: builder
+  sandboxMode: no-sandbox
+critic:
+  description: critic
+  prompt: critic
+judge:
+  description: judge
+  prompt: judge
+`)
+    ).toThrow(/sandboxMode/);
+  });
+
+    it("parses an optional role outputSchema", () => {
+    const config = parseRolesConfig(`
+supervisor:
+  description: dispatch
+  prompt: supervisor
+builder:
+  description: execute
+  prompt: builder
+  outputSchema:
+    type: object
+    properties:
+      changed_files:
+        type: array
+        items:
+          type: string
+critic:
+  description: critic
+  prompt: critic
+judge:
+  description: judge
+  prompt: judge
+`);
+
+    expect(config.builder.outputSchema).toMatchObject({ type: "object" });
+    expect(config.critic.outputSchema).toBeUndefined();
+    expect(config.judge.outputSchema).toBeUndefined();
+  });
+
+  it("rejects a non-object role outputSchema", () => {
+    expect(() =>
+      parseRolesConfig(`
+supervisor:
+  description: dispatch
+  prompt: supervisor
+builder:
+  description: execute
+  prompt: builder
+  outputSchema: return json please
+critic:
+  description: critic
+  prompt: critic
+judge:
+  description: judge
+  prompt: judge
+`)
+    ).toThrow(/builder\.outputSchema/);
+  });
+
+  it("keeps eval example Critic output free-form and judge extras on the judge role", async () => {
+    const evalExamples = [
+      "examples/item_tagging/agentroles.yaml",
+      "examples/simple_chinese_emo/agentroles.yaml"
+    ] as const;
+
+    for (const file of evalExamples) {
+      const config = parseRolesConfig(await readFile(path.resolve(file), "utf8"));
+      expect(config.builder.outputSchema, file).toBeUndefined();
+      expect(config.critic.outputSchema, file).toBeUndefined();
+      expect(config.critic.prompt, file).toMatch(/does not validate|\u4e0d\u6821\u9a8c/);
+      expect(config.critic.prompt, file).toMatch(/evalStatus|not ready to judge/);
+      expect(config.critic.prompt, file).toMatch(/error attribution|\u9519\u8bef\u5f52\u56e0/);
+      expect(config.judge.prompt, file).toContain("NOT_SATISFIED");
+    }
+
+    const emo = parseRolesConfig(
+      await readFile(path.resolve("examples/simple_chinese_emo/agentroles.yaml"), "utf8")
+    );
+    const properties = emo.judge.outputSchema?.properties as Record<string, unknown> | undefined;
+    for (const field of ["adoptedVersion", "round", "metrics"]) {
+      expect(properties?.[field], field).toBeDefined();
+    }
   });
 });

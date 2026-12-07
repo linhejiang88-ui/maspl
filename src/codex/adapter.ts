@@ -1,6 +1,9 @@
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
+import type { CodexSandboxMode } from "../types.js";
 import { loadCodexSdk, type CodexSdkModule } from "./sdk-loader.js";
+
+const codexSandboxEnvVar = "MASPL_CODEX_SANDBOX";
 
 export type CodexAgentRunParams = AgentRunParams & {
   sdk?: CodexSdkModule;
@@ -16,7 +19,7 @@ type CodexThread = {
 
 type CodexThreadState = {
   thread: CodexThread;
-  sandboxMode: "read-only" | "workspace-write";
+  sandboxMode: CodexSandboxMode;
   networkAccessEnabled: boolean;
 };
 
@@ -82,10 +85,12 @@ async function runCodexAgent(
       workspace: params.workspace,
       skipGitRepoCheck: true,
       sandboxMode: sandboxForAgent(params),
+      sandboxModeOverride: sandboxModeFromEnv() ?? null,
       approvalPolicy: "on-request",
       networkAccessEnabled: networkAccessForAgent(params),
       model: normalizeModel(roleFor(params).model),
-      maxTurns
+      maxTurns,
+      structuredOutput: params.outputSchema !== undefined
     });
 
     const thread = await getThread(params);
@@ -98,7 +103,8 @@ async function runCodexAgent(
     let finalResult: string | undefined;
     let startedTurns = 0;
     const result = await thread.runStreamed(buildPrompt(params), {
-      signal: abortController.signal
+      signal: abortController.signal,
+      outputSchema: params.outputSchema
     });
 
     for await (const event of result.events) {
@@ -297,7 +303,7 @@ function effectiveMaxTurns(params: CodexAgentRunParams): number {
 
 function threadOptionsForAgent(
   params: CodexAgentRunParams,
-  sandboxMode: "read-only" | "workspace-write" = sandboxForAgent(params)
+  sandboxMode: CodexSandboxMode = sandboxForAgent(params)
 ): Record<string, unknown> {
   return {
     workingDirectory: params.workingDirectory,
@@ -309,12 +315,46 @@ function threadOptionsForAgent(
   };
 }
 
-function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): "read-only" | "workspace-write" {
-  return resolvePermissionMode(params.roles[params.agent], params.agent) === "plan" ? "read-only" : "workspace-write";
+function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): CodexSandboxMode {
+  const role = params.roles[params.agent];
+  return sandboxModeFromEnv() ?? role.sandboxMode ??
+    sandboxModeForPermissionMode(resolvePermissionMode(role, params.agent));
+}
+
+function sandboxModeForPermissionMode(permissionMode: string): CodexSandboxMode {
+  if (permissionMode === "plan") {
+    return "read-only";
+  }
+
+  if (permissionMode === "bypassPermissions") {
+    return "danger-full-access";
+  }
+
+  return "workspace-write";
+}
+
+// Hosts without unprivileged user namespaces (containers, some CI images) cannot
+// create the Codex bwrap sandbox at all, so even a read-only role fails to run
+// `cat`. MASPL_CODEX_SANDBOX lets the operator pick a sandbox the host supports;
+// it applies to every agent, so per-role sandbox isolation is reduced to the
+// prompts and the runtime tool allowlist.
+function sandboxModeFromEnv(): CodexSandboxMode | undefined {
+  const raw = process.env[codexSandboxEnvVar]?.trim();
+  if (!raw) {
+    return undefined;
+  }
+
+  if (raw === "read-only" || raw === "workspace-write" || raw === "danger-full-access") {
+    return raw;
+  }
+
+  throw new Error(
+    `${codexSandboxEnvVar} must be one of read-only, workspace-write, danger-full-access, got: ${raw}`
+  );
 }
 
 function networkAccessForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): boolean {
-  return params.agent === "critic" || sandboxForAgent(params) === "workspace-write";
+  return params.agent === "critic" || sandboxForAgent(params) !== "read-only";
 }
 
 function toAgentName(agent: CodexAgentRunParams["agent"]): string {
