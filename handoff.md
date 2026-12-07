@@ -44,7 +44,7 @@ type Dispatch = {
 };
 ```
 
-Supervisor 可选的目标由 `dispatchAgents` 限定为 `builder | critic | judge | human | done`。Supervisor 不能派发给自己。
+Supervisor 可选的目标由 `dispatchAgentArrays` 限定为 `builder | critic | judge | human | done`。Supervisor 不能派发给自己。
 
 | `nextAgent` | `task` 的含义 | Runtime 的处理 |
 | --- | --- | --- |

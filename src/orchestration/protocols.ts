@@ -17,10 +17,10 @@ export type JudgeValidation = {
   empty: string[];
 };
 
-const dispatchAgents = ["builder", "critic", "judge", "human", "done"] as const;
+const dispatchAgentArrays = ["builder", "critic", "judge", "human", "done"] as const;
 
 export const dispatchOutputSchema = z.object({
-  nextAgent: z.enum(dispatchAgents).describe("The agent to dispatch next."),
+  nextAgent: z.enum(dispatchAgentArrays).describe("The agent to dispatch next."),
   task: z
     .string()
     .min(1)
@@ -83,7 +83,7 @@ const judgeFieldJsonSchemas: Record<JudgeFieldKey, Record<string, unknown>> = {
 
 // NOT_SATISFIED is listed first on purpose: the injected protocol shows the
 // non-passing decision before SATISFIED so the Judge does not anchor on approval.
-export const judgeDecisionSpecs: JudgeDecisionSpec[] = [
+export const judgeDecisionSpecArrays: JudgeDecisionSpec[] = [
   {
     decision: "NOT_SATISFIED",
     required: ["reason", "modificationDirection", "instructionToSupervisor"],
@@ -116,15 +116,15 @@ export const judgeDecisionSpecs: JudgeDecisionSpec[] = [
   }
 ];
 
-const judgeDecisions = judgeDecisionSpecs.map((spec) => spec.decision);
+const judgeDecisionArrays = judgeDecisionSpecArrays.map((spec) => spec.decision);
 
-const requiredFieldsByDecision = new Map<JudgeDecision, JudgeFieldKey[]>(
-  judgeDecisionSpecs.map((spec) => [spec.decision, spec.required])
+const requiredFieldMaps = new Map<JudgeDecision, JudgeFieldKey[]>(
+  judgeDecisionSpecArrays.map((spec) => [spec.decision, spec.required])
 );
 
 export const judgeBaseSchema = z.looseObject({
   decision: z
-    .enum(judgeDecisions as [JudgeDecision, ...JudgeDecision[]])
+    .enum(judgeDecisionArrays as [JudgeDecision, ...JudgeDecision[]])
     .describe("The single judge decision."),
   reason: z.string().optional().describe(judgeFieldDescriptions.reason),
   modificationDirection: z.string().optional().describe(judgeFieldDescriptions.modificationDirection),
@@ -139,7 +139,7 @@ type JudgeOutputFields = z.infer<typeof judgeBaseSchema>;
 function judgeFieldProblems(value: JudgeOutputFields): { missing: string[]; empty: string[] } {
   const missing: string[] = [];
   const empty: string[] = [];
-  for (const field of requiredFieldsByDecision.get(value.decision) ?? []) {
+  for (const field of requiredFieldMaps.get(value.decision) ?? []) {
     const label = judgeFieldLabels[field];
     const raw = (value as Record<string, unknown>)[field];
     if (raw === undefined || raw === null) {
@@ -158,7 +158,7 @@ function judgeFieldProblems(value: JudgeOutputFields): { missing: string[]; empt
 }
 
 export function judgeDecisionFields(decision: JudgeDecision): { key: JudgeFieldKey; label: string }[] {
-  return (requiredFieldsByDecision.get(decision) ?? []).map((key) => ({ key, label: judgeFieldLabels[key] }));
+  return (requiredFieldMaps.get(decision) ?? []).map((key) => ({ key, label: judgeFieldLabels[key] }));
 }
 
 type MergedJudgeSchema = {
@@ -169,13 +169,13 @@ type MergedJudgeSchema = {
 const builtInJudgeProperties: Record<string, unknown> = {
   decision: {
     type: "string",
-    enum: judgeDecisions,
+    enum: judgeDecisionArrays,
     description: "The single judge decision."
   },
   ...Object.fromEntries(Object.entries(judgeFieldJsonSchemas))
 };
 
-const builtInJudgeAnyOf = judgeDecisionSpecs.map((spec) => ({
+const builtInJudgeAnyOfArrays = judgeDecisionSpecArrays.map((spec) => ({
   properties: { decision: { const: spec.decision } },
   required: ["decision", ...spec.required]
 }));
@@ -188,7 +188,7 @@ export function mergeJudgeSchema(roleSchema?: Record<string, unknown>): MergedJu
     type: "object",
     properties: { ...builtInJudgeProperties },
     required: ["decision"],
-    anyOf: builtInJudgeAnyOf
+    anyOf: builtInJudgeAnyOfArrays
   };
 
   if (!roleSchema) {
@@ -334,9 +334,9 @@ function listDecisions(decisions: JudgeDecision[]): string {
   return `${decisions.slice(0, -1).join(", ")}, or ${decisions[decisions.length - 1]}`;
 }
 
-const judgeProtocolRules = [
-  `Return exactly one decision: ${listDecisions(judgeDecisions)}.`,
-  ...judgeDecisionSpecs.map((spec) => `${spec.decision} requires non-empty ${listFields(spec.required)}.`),
+const judgeProtocolRuleArrays = [
+  `Return exactly one decision: ${listDecisions(judgeDecisionArrays)}.`,
+  ...judgeDecisionSpecArrays.map((spec) => `${spec.decision} requires non-empty ${listFields(spec.required)}.`),
   "Do not return a bare decision without the required fields."
 ];
 
@@ -370,10 +370,10 @@ export function structuredOutputInstruction(label: string, schema: unknown, rule
 
 export function judgeProtocolInstructionFor(schema: Record<string, unknown>): string {
   const lines = [
-    structuredOutputInstruction("Judge protocol for this turn", schema, judgeProtocolRules),
+    structuredOutputInstruction("Judge protocol for this turn", schema, judgeProtocolRuleArrays),
     "Examples:"
   ];
-  for (const spec of judgeDecisionSpecs) {
+  for (const spec of judgeDecisionSpecArrays) {
     lines.push(`${spec.decision}:`, JSON.stringify(spec.example));
   }
   return lines.join("\n");

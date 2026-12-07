@@ -3,7 +3,7 @@ import {
   checkJudgeStructuredPayload,
   dispatchJsonSchema,
   dispatchOutputSchema,
-  judgeDecisionSpecs,
+  judgeDecisionSpecArrays,
   judgeJsonSchema,
   judgeProtocolInstruction,
   judgeMirrorProblems,
@@ -146,12 +146,12 @@ describe("judge protocol schema", () => {
   });
 
   it("derives every decision branch from the decision table", () => {
-    expect(judgeDecisionSpecs.map((spec) => spec.decision)).toEqual([
+    expect(judgeDecisionSpecArrays.map((spec) => spec.decision)).toEqual([
       "NOT_SATISFIED",
       "SATISFIED",
       "NEED_HUMAN"
     ]);
-    expect(judgeDecisionSpecs.map((spec) => spec.required)).toEqual([
+    expect(judgeDecisionSpecArrays.map((spec) => spec.required)).toEqual([
       ["reason", "modificationDirection", "instructionToSupervisor"],
       ["reason"],
       ["reason", "question", "options", "defaultIfBlank", "instructionToSupervisor"]

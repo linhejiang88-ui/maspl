@@ -11,7 +11,7 @@ import {
   formatSchemaIssues,
   judgeBaseSchema,
   judgeDecisionFields,
-  judgeDecisionSpecs,
+  judgeDecisionSpecArrays,
   judgeMirrorProblems,
   judgeProtocolInstructionFor,
   mergeJudgeSchema,
@@ -769,7 +769,7 @@ function parseDispatch(value: string | undefined): Dispatch | undefined {
 
 function formatJudgeValidationFailure(validation: JudgeValidation): string {
   if (!validation.decision) {
-    const decisions = judgeDecisionSpecs.map((spec) => spec.decision).join(", ");
+    const decisions = judgeDecisionSpecArrays.map((spec) => spec.decision).join(", ");
     return `Missing decision: expected one of ${decisions}. ${validation.missing.join("; ")}`;
   }
 

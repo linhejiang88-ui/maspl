@@ -1,4 +1,4 @@
-import { judgeDecisionSpecs } from "../orchestration/protocols.js";
+import { judgeDecisionSpecArrays } from "../orchestration/protocols.js";
 
 function indentBlock(text: string, spaces: number): string {
   const pad = " ".repeat(spaces);
@@ -16,7 +16,7 @@ const judgeProtocolSection = [
   "invalid answer is escalated to the human instead of being read as approval. A line-based",
   "verdict such as a bare SATISFIED followed by Reason: labels is not a valid decision.",
   "",
-  ...judgeDecisionSpecs.flatMap((spec, index) =>
+  ...judgeDecisionSpecArrays.flatMap((spec, index) =>
     index === 0
       ? [`${spec.decision}:`, JSON.stringify(spec.example)]
       : ["OR", "", `${spec.decision}:`, JSON.stringify(spec.example)]
