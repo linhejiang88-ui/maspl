@@ -1,6 +1,6 @@
 # Supervisor 调度与 Handoff
 
-本文说明 Supervisor 如何确定 handoff 对象，Runtime 又如何为被选中的 Agent 构建 handoff context。代码都在 `src/orchestration/loop.ts` 和 `src/orchestration/protocols.ts`。
+本文说明 Supervisor 如何确定 handoff 对象，Runtime 又如何为被选中的 Agent 构建 handoff context。代码在 `src/orchestration/` 下：调度循环在 `loop.ts`，所有给 Agent 和 Human 的文本在 `prompts.ts`，协议与 schema 在 `protocols.ts`，共享类型在 `types.ts`。
 
 ## 1. 总览
 

@@ -2,7 +2,7 @@
 
 ## 项目概要
 - MASPL：本地多 Agent self-play CLI（TypeScript ESM，Node >= 22）。四个角色 Supervisor / Builder / Critic / Judge 由 Runtime 调度，Claude 与 Codex 只是 backend adapter。
-- 编排逻辑在 `src/orchestration/loop.ts`；协议与 schema 在 `src/orchestration/protocols.ts`；角色与 prompt 全部来自 `agentroles.yaml`。
+- 编排逻辑在 `src/orchestration/loop.ts`；给 Agent / Human 的 prompt 文本构建函数在 `src/orchestration/prompts.ts`；协议与 schema 在 `src/orchestration/protocols.ts`；角色与 prompt 全部来自 `agentroles.yaml`。
 - 只有 Builder 角色预期修改工作目录；Runtime 只写 artifact workspace（`session.md` / `agent-sessions.json` / `result.md`）。
 
 ## 常用命令

@@ -259,7 +259,7 @@ npm test              # vitest，不联网、不调真实模型，用假 AgentBa
 npm run build
 ```
 
-代码入口：编排在 `src/orchestration/loop.ts`，协议与 schema 在 `src/orchestration/protocols.ts`，角色配置在 `src/config/roles.ts`，backend adapter 在 `src/backend/`。更多约定见 [AGENTS.md](./AGENTS.md)，设计规格见 `openspec/`。
+代码入口：编排在 `src/orchestration/loop.ts`，prompt 文本在 `src/orchestration/prompts.ts`，协议与 schema 在 `src/orchestration/protocols.ts`，角色配置在 `src/config/roles.ts`，backend adapter 在 `src/backend/`。更多约定见 [AGENTS.md](./AGENTS.md)，设计规格见 `openspec/`。
 
 ## 范围说明
 
