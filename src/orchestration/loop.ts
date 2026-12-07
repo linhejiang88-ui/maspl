@@ -49,7 +49,6 @@ type JudgeCheckResult = {
 export type RunOrchestrationParams = {
   backend?: AgentBackend;
   backends?: Partial<Record<BackendName, AgentBackend>>;
-  backendOverride?: BackendName;
   goal: string;
   workspace: string;
   workingDirectory?: string;
@@ -66,28 +65,11 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
   const maxTurns = params.maxTurns ?? params.roles.runtime.maxTurns;
   let latestJudgeDecision: JudgeDecisionRecord | undefined;
 
-  await params.log.appendTrace({
-    agent: "Supervisor Agent",
-    phase: "input",
-    status: "started",
-    summary: "Runtime started backend-agnostic Supervisor loop.",
-    input: {
-      goal: params.goal,
-      workspace: params.workspace,
-      workingDirectory: effectiveWorkingDirectory(params),
-      backends: formatAgentBackendMap(params)
-    }
-  });
+  await params.log.appendTrace({ agent: "Supervisor Agent", phase: "input", status: "started", summary: "Runtime started backend-agnostic Supervisor loop.", input: { goal: params.goal, workspace: params.workspace, workingDirectory: effectiveWorkingDirectory(params), backends: formatAgentBackendMap(params) } });
 
   const ignoredSchemaRoles = ignoredRoleOutputSchemas(params.roles);
   if (ignoredSchemaRoles.length > 0) {
-    await params.log.appendTrace({
-      agent: "Runtime",
-      phase: "input",
-      status: "started",
-      summary: `Ignored outputSchema for ${ignoredSchemaRoles.join(", ")}: only the Judge verdict is machine-checked.`,
-      metadata: { ignoredOutputSchemaRoles: ignoredSchemaRoles }
-    });
+    await params.log.appendTrace({ agent: "Runtime", phase: "input", status: "started", summary: `Ignored outputSchema for ${ignoredSchemaRoles.join(", ")}: only the Judge verdict is machine-checked.`, metadata: { ignoredOutputSchemaRoles: ignoredSchemaRoles } });
   }
 
   for (let step = 1; step <= maxTurns; step += 1) {
@@ -95,13 +77,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
 
     if (dispatch.nextAgent === "done") {
       const finalResult = dispatch.task;
-      await params.log.appendTrace({
-        agent: "Supervisor Agent",
-        phase: "output",
-        status: "completed",
-        summary: "Supervisor Agent completed the run.",
-        output: finalResult
-      });
+      await params.log.appendTrace({ agent: "Supervisor Agent", phase: "output", status: "completed", summary: "Supervisor Agent completed the run.", output: finalResult });
       await params.log.writeResult(finalResult ?? "");
       return finalResult;
     }
@@ -118,13 +94,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
 
     const missingUpstream = validateDispatchPrerequisites(params, dispatch, outputs);
     if (missingUpstream) {
-      await params.log.appendTrace({
-        agent: "Runtime",
-        phase: "error",
-        status: "failed",
-        summary: missingUpstream,
-        input: dispatch.task
-      });
+      await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: missingUpstream, input: dispatch.task });
       outputs.push({
         agent: "Runtime",
         task: dispatch.task,
@@ -134,15 +104,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
     }
 
     const targetName = toAgentName(dispatch.nextAgent);
-    await params.log.appendTrace({
-      agent: "Supervisor Agent",
-      phase: "handoff",
-      status: "started",
-      summary: `Supervisor selected ${targetName}.`,
-      fromAgent: "Supervisor Agent",
-      toAgent: targetName,
-      input: dispatch.task
-    });
+    await params.log.appendTrace({ agent: "Supervisor Agent", phase: "handoff", status: "started", summary: `Supervisor selected ${targetName}.`, fromAgent: "Supervisor Agent", toAgent: targetName, input: dispatch.task });
 
     let output: string | undefined;
     let handoffStatus: "completed" | "failed" = "completed";
@@ -186,14 +148,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
 
     const runtimeFeedback = validateMetricEvidenceClaim(dispatch, judgeRecord, output);
     if (runtimeFeedback) {
-      await params.log.appendTrace({
-        agent: "Runtime",
-        phase: "error",
-        status: "failed",
-        summary: runtimeFeedback,
-        input: dispatch.task,
-        output
-      });
+      await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: runtimeFeedback, input: dispatch.task, output });
       outputs.push({
         agent: "Runtime",
         task: dispatch.task,
@@ -201,17 +156,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       });
     }
 
-    await params.log.appendTrace({
-      agent: targetName,
-      phase: "handoff",
-      status: handoffStatus,
-      summary: handoffSummary,
-      fromAgent: targetName,
-      toAgent: "Supervisor Agent",
-      input: dispatch.task,
-      output,
-      ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {})
-    });
+    await params.log.appendTrace({ agent: targetName, phase: "handoff", status: handoffStatus, summary: handoffSummary, fromAgent: targetName, toAgent: "Supervisor Agent", input: dispatch.task, output, ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {}) });
   }
 
   const supervisorBackend = getAgentBackend(params, "supervisor");
@@ -219,13 +164,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
     buildRunParams(params, "supervisor", buildForcedFinalTask(outputs))
   );
 
-  await params.log.appendTrace({
-    agent: "Supervisor Agent",
-    phase: "output",
-    status: "completed",
-    summary: "Supervisor Agent returned a forced final summary after budget exhaustion.",
-    output: forcedFinal
-  });
+  await params.log.appendTrace({ agent: "Supervisor Agent", phase: "output", status: "completed", summary: "Supervisor Agent returned a forced final summary after budget exhaustion.", output: forcedFinal });
   await params.log.writeResult(forcedFinal ?? "");
   return forcedFinal;
 }
@@ -239,7 +178,7 @@ function getAgentBackend(params: RunOrchestrationParams, agent: AgentRoleName): 
     return params.backend;
   }
 
-  const backendName = params.backendOverride ?? params.roles[agent].backend ?? params.roles.runtime.backend;
+  const backendName = params.roles[agent].backend ?? params.roles.runtime.backend;
   const backend = params.backends?.[backendName];
   if (!backend) {
     throw new Error(`Backend ${backendName} is not available for ${toAgentName(agent)}.`);
@@ -253,10 +192,10 @@ function formatAgentBackendMap(params: RunOrchestrationParams): Record<AgentRole
   }
 
   return {
-    supervisor: params.backendOverride ?? params.roles.supervisor.backend ?? params.roles.runtime.backend,
-    builder: params.backendOverride ?? params.roles.builder.backend ?? params.roles.runtime.backend,
-    critic: params.backendOverride ?? params.roles.critic.backend ?? params.roles.runtime.backend,
-    judge: params.backendOverride ?? params.roles.judge.backend ?? params.roles.runtime.backend
+    supervisor: params.roles.supervisor.backend ?? params.roles.runtime.backend,
+    builder: params.roles.builder.backend ?? params.roles.runtime.backend,
+    critic: params.roles.critic.backend ?? params.roles.runtime.backend,
+    judge: params.roles.judge.backend ?? params.roles.runtime.backend
   };
 }
 
@@ -462,14 +401,7 @@ async function recordJudgeProtocolFailure(
   protocolError: string
 ): Promise<void> {
   const feedback = `Runtime blocked Judge approval because Judge output did not satisfy the required protocol. ${protocolError}`;
-  await params.log.appendTrace({
-    agent: "Runtime",
-    phase: "error",
-    status: "failed",
-    summary: feedback,
-    input: dispatch.task,
-    output
-  });
+  await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: feedback, input: dispatch.task, output });
   outputs.push({
     agent: "Runtime",
     task: dispatch.task,
@@ -627,13 +559,7 @@ async function requestDispatch(
       ? structured.error
       : `${structured.error}; the legacy NEXT_AGENT/TASK line format was also invalid`;
 
-    await params.log.appendTrace({
-      agent: "Supervisor Agent",
-      phase: "error",
-      status: "failed",
-      summary: "Supervisor dispatch output did not match the required protocol.",
-      output: dispatchText
-    });
+    await params.log.appendTrace({ agent: "Supervisor Agent", phase: "error", status: "failed", summary: "Supervisor dispatch output did not match the required protocol.", output: dispatchText });
     task = buildDispatchRetryTask(lastOutput, lastError);
   }
 

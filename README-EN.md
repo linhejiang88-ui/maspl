@@ -34,7 +34,7 @@ MASPL has only two configuration surfaces:
 
 Backends are local execution adapters. MASPL reuses the local CLI environment, authentication, workspace, and permissions instead of managing a remote agent runtime. Codex is integrated through the [Codex SDK](https://github.com/openai/codex/tree/main/sdk); Claude is integrated through the local Claude Code CLI/SDK environment.
 
-The default roles run every agent (Supervisor, Builder, Critic, and Judge) on Codex. The Claude backend is still supported per role (`backend: claude` in `agentroles.yaml`) or for a whole run via `--backend claude` / `--backend codex`, which overrides all agent-level backend settings for that run.
+The default roles run every agent (Supervisor, Builder, Critic, and Judge) on Codex. The Claude backend is still supported per role (`backend: claude` in `agentroles.yaml`).
 
 ### Codex sandbox
 
@@ -69,23 +69,13 @@ This creates `agentroles.yaml` with prompts, permissions, tool scopes, runtime b
 
 ## Run
 
-Default per-agent backends:
+Each agent uses the backend set for its role in `agentroles.yaml`:
 
 ```bash
 node dist/cli.js run \
   --task-name fix-tests-demo \
   --goal "Fix the failing tests and explain what changed" \
   --roles agentroles.yaml
-```
-
-Override every agent to one backend:
-
-```bash
-node dist/cli.js run \
-  --task-name fix-tests-demo \
-  --goal "Fix the failing tests and explain what changed" \
-  --roles agentroles.yaml \
-  --backend codex
 ```
 
 Useful options:

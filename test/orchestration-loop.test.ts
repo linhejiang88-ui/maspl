@@ -95,47 +95,6 @@ describe("runOrchestration", () => {
     expect(calls).toHaveLength(3);
   });
 
-  it("allows backend option to override per-agent backend config", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-backend-override-${process.pid}`);
-    await mkdir(workspace, { recursive: true });
-    const roles = parseRolesConfig(defaultRolesYaml);
-    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-backend-override-test" });
-    const calls: Array<{ backend: string; agent: string }> = [];
-
-    const codexBackend: AgentBackend = {
-      name: "codex",
-      async runAgent(params: AgentRunParams) {
-        calls.push({ backend: "codex", agent: params.agent });
-        if (calls.length === 1) return "NEXT_AGENT: critic\nTASK:\nReview something.";
-        return "NEXT_AGENT: done\nTASK:\nAll done.";
-      }
-    };
-    const claudeBackend: AgentBackend = {
-      name: "claude",
-      async runAgent(params: AgentRunParams) {
-        calls.push({ backend: "claude", agent: params.agent });
-        return "unexpected";
-      }
-    };
-
-    const result = await runOrchestration({
-      backends: { claude: claudeBackend, codex: codexBackend },
-      backendOverride: "codex",
-      goal: "test",
-      workspace,
-      roles,
-      log,
-      askHuman: async () => "unused"
-    });
-
-    expect(result).toBe("All done.");
-    expect(calls).toEqual([
-      { backend: "codex", agent: "supervisor" },
-      { backend: "codex", agent: "critic" },
-      { backend: "codex", agent: "supervisor" }
-    ]);
-  });
-
   it("lets Supervisor choose each next agent and task", async () => {
     const workspace = path.join("/private/tmp", `maspl-loop-${process.pid}`);
     await mkdir(workspace, { recursive: true });

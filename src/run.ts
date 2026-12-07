@@ -31,13 +31,12 @@ export async function runMaspl(options: RunOptions): Promise<RunResult> {
 
   await log.appendEvent("Runtime", {
     taskName,
-    backendOverride: options.backend,
     autoPassHuman,
     agentBackends: {
-      supervisor: options.backend ?? roles.supervisor.backend,
-      builder: options.backend ?? roles.builder.backend,
-      critic: options.backend ?? roles.critic.backend,
-      judge: options.backend ?? roles.judge.backend
+      supervisor: roles.supervisor.backend,
+      builder: roles.builder.backend,
+      critic: roles.critic.backend,
+      judge: roles.judge.backend
     },
     workspace,
     workingDirectory,
@@ -47,7 +46,6 @@ export async function runMaspl(options: RunOptions): Promise<RunResult> {
 
   const result = await runOrchestration({
     backends,
-    backendOverride: options.backend,
     goal: options.goal,
     workspace,
     workingDirectory,

@@ -76,7 +76,6 @@ node dist/cli.js run \
 | `--task-name <name>` | 必填，必须是单个路径段 |
 | `--goal <text>` | 用户目标 |
 | `-r, --roles <path>` | roles 文件，默认 `agentroles.yaml` |
-| `-b, --backend <claude\|codex>` | 覆盖本次运行所有 Agent 的 backend |
 | `--max-turns <n>` | 覆盖 `runtime.maxTurns` |
 | `--timeout-ms <n>` | 覆盖运行超时（毫秒） |
 | `--auto-pass-human` | 无人值守：人工节点自动按默认项作答，详见 [Human-in-the-Loop](#human-in-the-loop) |
@@ -92,7 +91,7 @@ MASPL 只有两个配置入口：本地 Codex / Claude Code 环境，以及 `age
 ### Backend
 
 - Codex 通过 [Codex SDK](https://github.com/openai/codex/tree/main/sdk) 接入，Claude 通过本地 Claude Code CLI/SDK 接入。MASPL 复用本地的认证、workspace 和权限，不维护远程 agent runtime。
-- 默认 roles 让四个角色都跑在 Codex 上。按角色切换写 `backend: claude`，整次运行覆盖用 `--backend`。
+- 默认 roles 让四个角色都跑在 Codex 上。按角色切换写 `backend: claude`。
 
 ### 工具与预算
 

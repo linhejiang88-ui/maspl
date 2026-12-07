@@ -46,7 +46,6 @@ export type RunOptions = {
   goal: string;
   workingDirectory?: string;
   rolesPath: string;
-  backend?: BackendName;
   maxTurns?: number;
   timeoutMs?: number;
   autoPassHuman?: boolean;
