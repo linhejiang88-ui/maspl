@@ -319,10 +319,10 @@ function formatBracketLines(entry: AgentTraceEntry): string[] {
       formatBracketLine(time, entry.agent, "handoff", `${entry.fromAgent ?? "unknown"} -> ${entry.toAgent ?? "unknown"}`)
     ];
     if (entry.input !== undefined) {
-      handoffLines.push(formatBracketLine(time, entry.agent, "input", previewValue(entry.input)));
+      handoffLines.push(formatBracketLine(time, entry.agent, "input", fullInlineValue(entry.input)));
     }
     if (entry.output !== undefined) {
-      handoffLines.push(formatBracketLine(time, entry.agent, "output", previewValue(entry.output)));
+      handoffLines.push(formatBracketLine(time, entry.agent, "output", fullInlineValue(entry.output)));
     }
     return handoffLines;
   }
@@ -446,6 +446,11 @@ function toAgentDisplayName(agent: string): string {
   }
 }
 
+// Handoff inputs and outputs are the agent-to-agent payloads, so the realtime
+// line keeps the whole text. Only whitespace is collapsed to keep one line.
+function fullInlineValue(value: unknown): string {
+  return sanitizeInline(typeof value === "string" ? value : safeJsonStringify(value));
+}
 function previewValue(value: unknown): string {
   const text = sanitizeInline(typeof value === "string" ? value : safeJsonStringify(value));
   const previewChars = 100;

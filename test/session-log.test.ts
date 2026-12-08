@@ -231,4 +231,34 @@ describe("createSessionLog", () => {
     expect(inputLine).toContain(shortInput);
     expect(inputLine).not.toContain("[omitted");
   });
+  it("prints handoff input and output in realtime without omission", async () => {
+    await mkdir(workspace, { recursive: true });
+    const log = await createSessionLog({
+      workspace,
+      goal: "full handoff",
+      runId: "full-handoff-test"
+    });
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const longInput = `head-${"x".repeat(4_000)}-tail`;
+    const longOutput = `out-${"y".repeat(4_000)}-end`;
+    let lines: string[] = [];
+    try {
+      await log.appendTrace({
+        agent: "Supervisor Agent",
+        phase: "handoff",
+        status: "completed",
+        summary: "Supervisor delegated to Builder Agent.",
+        fromAgent: "Supervisor Agent",
+        toAgent: "Builder Agent",
+        input: longInput,
+        output: longOutput
+      });
+      lines = consoleLog.mock.calls.map((call) => String(call[0]));
+    } finally {
+      consoleLog.mockRestore();
+    }
+    expect(lines.some((line) => line.includes(`]-[Supervisor Agent]-[input]-[${longInput}]`))).toBe(true);
+    expect(lines.some((line) => line.includes(`]-[Supervisor Agent]-[output]-[${longOutput}]`))).toBe(true);
+    expect(lines.some((line) => line.includes("[omitted"))).toBe(false);
+  });
 });
