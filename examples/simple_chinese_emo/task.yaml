@@ -5,38 +5,35 @@ task_id: simple_chinese_emo
 data:
   train_path: ./data/train.csv    # 相对本文件解析；只有 Builder 看得到
   eval_path: ./data/eval.csv      # Critic 每轮错误归因用
-  dev_path: ./data/dev.csv        # 封存供 Human 抽验，任何 Worker 看不到，也不参与裁决
+  dev_path: ./data/dev.csv        # 只有 Builder 看得到，仅用于训练阶段挑选模型；Critic / Judge 不读、不参与裁决
   format: csv                     # 数据就是 data_process.py 输出的那份模板
   fields: {id: id, text: text, label: label}
   labels: [伤心, 关心, 厌恶, 平静, 开心, 惊讶, 生气, 疑问]
   min_per_class: 20               # 实测最小类 386 条，切分后 train 最少 231、抽验集最少 77；偏紧就往下调
   feedback_max_samples: 300       # 评审集 834 条，取 min(300, 条数) 作为 Critic 抽样上限
 classifier:
-  provider: pi                    # 经 Pi 调用；模型与凭证在 Pi 侧配（见 worker.pi_bin）
-  concurrency: 4
-  timeout_s: 120
+  provider: offline_finetune      # 离线微调中文 BERT 类模型，推理不调 LLM
+  base_model: chinese-roberta-wwm-ext   # 经 ModelScope 获取；huggingface.co 在本环境不可达
+  python: python3                 # 解释器：命令名（从 PATH 解析）或绝对路径，按运行环境改；Builder/Critic 一律用这里的值
 
-# LLM 调用预算（写在提示词里，台账记账，代码不硬拦）
+# LLM 调用预算（写在提示词里，Supervisor 在派发消息里记账，代码不硬拦）
+# 只统计 agent 推理调用；离线分类器推理不计入
 # max_llm_calls 整个 run 共享；max_calls_per_round 是每个角色每轮各自的一份
 budget:
   max_llm_calls: 200
   max_calls_per_round: 20
 stop:
-  target_macro_f1: null              # 裁决的参照值：填了 Supervisor 会拿它衡量「还值不值得再跑」
+  target_macro_f1: 0.85              # 裁决的参照值：填了 Supervisor 会拿它衡量「还值不值得再跑」
   max_rounds: 8   # 仅存的硬上限之一（防失控）；是否达标由 Supervisor 按 judge 裁决
   no_improve_rounds: 3               # 只是提示词里的参考，代码不再据此自动收手
 human:
   gates: [start, failure]        # 哪些位置停下来等人；空列表 = 全自动
   gate_timeout_s: 3600
-worker:
-  pi_bin: pi                         # 不在 PATH 里就写绝对路径
-  retries: 2
-
 # 交付物：每轮盖成空间目录的 code/v{n}/（提案 + 入口 + 文档 + spec + runtime + model）
 deliverable:
   enabled: true
   out_path: null                 # 想结束时另存被采纳的那版就填目录（相对本文件）
   require_validated: true
-  copy_weights: true
-  keep_versions: 6               # 只清理未采纳且未验证的旧草案
-  ckpt_path: null                # 离线模型：循环外跑 bert-text-classifier 训练，再把目录填进来
+  copy_weights: true             # 权重落在 code/v{n}/model/，已被 .gitignore 忽略，靠 train.py 复现
+  keep_versions: 6               # 只清理未采纳且未验证的旧草案；由 Human 删除，agent 不删
+  ckpt_path: null                # 每轮由 Builder 在循环内训练到 code/v{n}/model/，无需外部 checkpoint

@@ -135,18 +135,14 @@ function assertUniqueAgentSession(
   owners.set(sessionId, agent);
 }
 
+/**
+ * 构建发给 Claude 的单轮输入：直接使用 Runtime 给出的任务。
+ *
+ * 角色 prompt 已通过 `systemPrompt.append` 下发；Goal、工作目录和 workspace 已由
+ * `orchestration/prompts.ts` 写进任务，这里不再重复。
+ */
 function buildPrompt(params: ClaudeAgentRunParams): string {
-  return `Goal:
-${params.goal}
-
-Current working directory:
-${params.workingDirectory}
-
-MASPL workspace:
-${params.workspace}
-
-Task:
-${params.task}`;
+  return params.task;
 }
 
 async function appendClaudeTrace(params: ClaudeAgentRunParams, message: unknown, agentName: string): Promise<void> {

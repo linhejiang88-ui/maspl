@@ -326,8 +326,10 @@ describe("backend agent sessions", () => {
     await backend.runAgent({ ...params, workingDirectory, agent: "builder", task: "builder task" });
 
     expect(options?.workingDirectory).toBe(workingDirectory);
-    expect(prompt).toContain(`Current working directory:\n${workingDirectory}`);
-    expect(prompt).toContain(`MASPL workspace:\n${workspace}`);
+    // The Runtime task already carries Goal and both paths; the adapter only prepends the role prompt.
+    expect(prompt).toBe(`${params.roles.builder.prompt}\n\nbuilder task`);
+    expect(prompt).not.toContain("Goal:");
+    expect(prompt).not.toContain("MASPL workspace:");
   });
 
   it("does not treat prior PLAN_ONLY context as Codex plan-only mode", async () => {
@@ -559,8 +561,8 @@ describe("backend agent sessions", () => {
 
     expect(cwd).toBe(workingDirectory);
     expect(permissionMode).toBe("acceptEdits");
-    expect(prompt).toContain(`Current working directory:\n${workingDirectory}`);
-    expect(prompt).toContain(`MASPL workspace:\n${workspace}`);
+    // The role prompt goes through systemPrompt.append, so the prompt is the Runtime task as-is.
+    expect(prompt).toBe("critic task");
   });
 
   it("does not treat prior PLAN_ONLY context as Claude plan-only mode", async () => {
@@ -728,7 +730,7 @@ function codexThread(id: string, text: string) {
 }
 
 describe("codex structured output", () => {
-  it("passes outputSchema through to the Codex turn options", async () => {
+  it("passes a strict-mode outputSchema to the Codex turn options", async () => {
     const workspace = path.join("/private/tmp", `maspl-codex-output-schema-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const turnOptions: Array<Record<string, unknown> | undefined> = [];
@@ -759,7 +761,11 @@ describe("codex structured output", () => {
 
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
-    const outputSchema = { type: "object", properties: { nextAgent: { type: "string" } }, required: ["nextAgent"] };
+    const outputSchema = {
+      type: "object",
+      properties: { nextAgent: { type: "string" }, note: { type: "string" } },
+      required: ["nextAgent"]
+    };
 
     const output = await backend.runAgent({
       ...params,
@@ -769,6 +775,11 @@ describe("codex structured output", () => {
     });
 
     expect(output).toBe('{"nextAgent":"done","task":"ok"}');
-    expect(turnOptions[0]).toMatchObject({ outputSchema });
+    expect(turnOptions[0]?.outputSchema).toEqual({
+      type: "object",
+      properties: { nextAgent: { type: "string" }, note: { type: ["string", "null"] } },
+      required: ["nextAgent", "note"],
+      additionalProperties: false
+    });
   });
 });

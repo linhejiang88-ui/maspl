@@ -263,7 +263,7 @@ judge:
     ).toThrow(/builder\.outputSchema/);
   });
 
-  it("keeps eval example Critic output free-form and judge extras on the judge role", async () => {
+  it("keeps eval example Critic output free-form and judge project facts inside reason", async () => {
     const evalExamples = [
       "examples/item_tagging/agentroles.yaml",
       "examples/simple_chinese_emo/agentroles.yaml"
@@ -282,9 +282,10 @@ judge:
     const emo = parseRolesConfig(
       await readFile(path.resolve("examples/simple_chinese_emo/agentroles.yaml"), "utf8")
     );
-    const properties = emo.judge.outputSchema?.properties as Record<string, unknown> | undefined;
-    for (const field of ["adoptedVersion", "round", "metrics"]) {
-      expect(properties?.[field], field).toBeDefined();
+    expect(emo.judge.outputSchema).toBeUndefined();
+    for (const field of ["adoptedVersion:", "round:", "metrics:"]) {
+      expect(emo.judge.prompt, field).toContain(`"reason":"metrics:`);
+      expect(emo.judge.prompt, field).toContain(field);
     }
   });
 });

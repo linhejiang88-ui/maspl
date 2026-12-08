@@ -3,15 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseRolesConfig } from "../src/config/roles.js";
-import {
-  checkJudgeStructuredPayload,
-  formatSchemaIssues,
-  judgeBaseSchema,
-  judgeMirrorProblems,
-  mergeJudgeSchema,
-  parseStructuredJson,
-  validateAgainstJsonSchema
-} from "../src/orchestration/protocols.js";
+import { checkJudgeStructuredPayload, jsonObjectSchema, parseStructuredJson } from "../src/orchestration/protocols.js";
 
 type RolesFile = {
   source: string;
@@ -41,8 +33,20 @@ async function collectRolesFiles(): Promise<RolesFile[]> {
   return files;
 }
 
-function judgeExampleProblem(example: string, schema: Record<string, unknown>): string {
-  const structured = parseStructuredJson(judgeBaseSchema, example);
+const judgeBuiltInFieldArrays = [
+  "decision",
+  "reason",
+  "modificationDirection",
+  "instructionToSupervisor",
+  "question",
+  "options",
+  "defaultIfBlank"
+];
+
+// Codex strict structured output can only emit the built-in fields, so a shipped example
+// that asks for anything else would describe output the Judge cannot produce.
+function judgeExampleProblem(example: string): string {
+  const structured = parseStructuredJson(jsonObjectSchema, example);
   if (!structured.ok) {
     return structured.error;
   }
@@ -51,26 +55,21 @@ function judgeExampleProblem(example: string, schema: Record<string, unknown>): 
   if (!check.passed || !check.decision) {
     return `decision ${String(check.decision)} missing [${check.missing.join(", ")}] empty [${check.empty.join(
       ", "
-    )}]`;
+    )}] invalid [${check.invalid.join(", ")}]`;
   }
 
-  const value = structured.data as Record<string, unknown>;
-  const issues = validateAgainstJsonSchema(schema, value);
-  if (issues.length > 0) {
-    return formatSchemaIssues(issues);
-  }
-
-  return judgeMirrorProblems(value, schema).join("; ");
+  const extras = Object.keys(structured.data).filter((key) => !judgeBuiltInFieldArrays.includes(key));
+  return extras.length > 0 ? `fields outside the built-in contract: ${extras.join(", ")}` : "";
 }
 
 describe("shipped roles contract", () => {
-  it("declares outputSchema only on the judge role", async () => {
+  it("declares no role outputSchema, since the Runtime ignores all of them", async () => {
     const failures: string[] = [];
     for (const file of await collectRolesFiles()) {
       const config = parseRolesConfig(file.raw, file.source);
-      for (const role of ["supervisor", "builder", "critic"] as const) {
+      for (const role of ["supervisor", "builder", "critic", "judge"] as const) {
         if (config[role].outputSchema) {
-          failures.push(`${file.source}: ${role}.outputSchema must be removed, only the judge verdict is checked`);
+          failures.push(`${file.source}: ${role}.outputSchema must be removed, the Runtime ignores it`);
         }
       }
     }
@@ -78,17 +77,16 @@ describe("shipped roles contract", () => {
     expect(failures).toEqual([]);
   });
 
-  it("keeps every judge prompt example compliant with the merged schema", async () => {
+  it("keeps every judge prompt example compliant with the built-in contract", async () => {
     const failures: string[] = [];
     for (const file of await collectRolesFiles()) {
       const config = parseRolesConfig(file.raw, file.source);
-      const schema = mergeJudgeSchema(config.judge.outputSchema).schema;
       const examples = config.judge.prompt.match(judgeExamplePattern) ?? [];
       if (examples.length === 0) {
         failures.push(`${file.source}: judge prompt has no {"decision":...} example`);
       }
       for (const example of examples) {
-        const problem = judgeExampleProblem(example, schema);
+        const problem = judgeExampleProblem(example);
         if (problem) {
           failures.push(`${file.source}: judge example is not protocol compliant: ${problem} :: ${example}`);
         }

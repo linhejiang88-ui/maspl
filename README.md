@@ -188,8 +188,8 @@ Runtime 只解析 Supervisor 的调度输出：
 
 `task` 要尽量自带 context summary：目标、已完成的进展、上游产出的关键结论、本轮要做什么、验收口径。Runtime 虽然会附上完整的 Agent 历史，但那是原始记录，由 Supervisor 提炼过的摘要才是目标 Agent 最先读到的 handoff 信息。
 
-- 格式由 Runtime 每轮注入的 JSON Schema 校验。Codex backend 把同一 schema 作为 `outputSchema` 传给 SDK 做约束解码，Claude backend 按注入的协议说明输出。
-- 旧的 `NEXT_AGENT:` / `TASK:` 行格式仍作为兜底接受。
+- 格式由 Runtime 每轮注入的 JSON Schema 校验，`task` 不能为空或只有空白。Codex backend 把该 schema 转成 OpenAI Structured Outputs strict 模式要求的形式（见下文 `outputSchema`）作为 `outputSchema` 传给 SDK 做约束解码，Claude backend 按注入的协议说明输出。
+- 旧的 `NEXT_AGENT:` / `TASK:` 行格式仍作为兜底接受，但只对不是整段 JSON 的输出生效：整段 JSON 校验失败就按 JSON 协议错误重试，不再从它的文本里找 `NEXT_AGENT:` 行。行格式要求 `NEXT_AGENT: <agent>` 独占一行（有多行时取最后一行），紧随其后的第一个非空行以 `TASK:` 开头，且 task 非空。
 - 格式非法时，Runtime 带上协议错误让 Supervisor 重试一次。重试后仍非法则运行失败，不会当作任务完成。
 
 ### Judge 裁决
@@ -211,9 +211,10 @@ Judge 是唯一被机器校验输出的子 Agent。只接受单个 JSON 对象�
 
 ### `outputSchema`
 
-- 只对 `judge` 生效。Runtime 把内置决策表与 `roles.judge.outputSchema` 合并成一份 schema，同时用于 prompt 注入、Codex 结构化输出和回包校验。内置字段不能被删除或改类型，冲突时以内置为准并记警告。
-- `builder` / `critic` 上声明的 `outputSchema` 会被忽略（配置仍可加载），run 启动时写一条警告 trace。
-- `examples/simple_chinese_emo` 的 `judge.outputSchema` 追加了项目字段（`adoptedVersion`、`round`、`metrics`、`satisfiedResult`、`requiredAction`），其中 `satisfiedResult` 会额外校验与 `decision` 一致。
+- Judge 契约只来自内置决策表：Runtime 由它生成一份扁平的 JSON Schema（只含上表 7 个内置字段，`decision` 与 `reason` 必填），用于 prompt 注入和 backend 下发；回包按决策表逐个决策校验必填字段，决策不需要的字段可以省略或为 `null`，内置字段以外的字段不校验、不读取。
+- 任何角色（含 `judge`）上声明的 `outputSchema` 都被忽略：不合并、不校验、不下发，配置仍可加载，run 启动时写一条警告 trace。需要 Judge 额外交代的信息写进 role prompt，让它落在 `reason` 等内置字段里。
+- Codex backend 下发前把 schema 转成 strict 模式的形式：根节点必须是 object，每个 object 的全部属性都列入 `required` 并设 `additionalProperties: false`，原本可选的属性改为可为 `null`。因此 Codex 上的 Judge 只能输出内置字段。
+- `examples/simple_chinese_emo` 把指标、轮次、采纳版本和下一步动作写在 `reason` 开头的固定一行里（`metrics: ...; round: <n>/8; adoptedVersion: ...; requiredAction: ...`）。
 
 ### Builder / Critic
 
@@ -249,7 +250,7 @@ Agent 在启动 `maspl run` 的当前目录运行，只有 Builder 预期修改�
 | 目录 | 内容 |
 | --- | --- |
 | `examples/item_tagging` | 商品打标任务的 `agentroles.yaml` |
-| `examples/simple_chinese_emo` | 中文情感分类评测任务，含 `task.yaml`、数据、代码和预算台账 |
+| `examples/simple_chinese_emo` | 中文情感分类评测任务（离线微调方案），含 `task.yaml`、数据和 `code/v{n}` 版本交付；预算台账由 Supervisor 记在派发消息里 |
 
 ## 开发
 

@@ -2,18 +2,17 @@ import { toAgentName } from "../backend/agent-name.js";
 import type { AgentBackend, AgentRoleName, AgentRunParams } from "../backend/types.js";
 import type { RolesConfig } from "../types.js";
 import {
+  buildHumanJudgeRecord,
   checkJudgeStructuredPayload,
   dispatchJsonSchema,
   dispatchOutputSchema,
-  formatSchemaIssues,
-  judgeBaseSchema,
+  jsonObjectSchema,
   judgeDecisionFields,
   judgeDecisionSpecArrays,
-  judgeMirrorProblems,
-  mergeJudgeSchema,
+  judgeJsonSchema,
+  parseHumanJudgeDecision,
   parseStructuredJson,
-  validateAgainstJsonSchema,
-  type JudgeDecision,
+  stripCodeFence,
   type JudgeValidation
 } from "./protocols.js";
 import {
@@ -21,8 +20,12 @@ import {
   buildDispatchRetryTask,
   buildDispatchTask,
   buildForcedFinalTask,
+  buildHumanJudgeFields,
   buildJudgeEscalationQuestion,
-  buildJudgeRetryTask
+  buildJudgeProtocolFailureFeedback,
+  buildJudgeRetryTask,
+  buildMissingUpstreamFeedback,
+  buildPermissionBlockedOutput
 } from "./prompts.js";
 import {
   effectiveWorkingDirectory,
@@ -45,6 +48,15 @@ type JudgeCheckResult = {
   error: string;
 };
 
+/**
+ * 运行一次完整的 Supervisor 调度循环，返回最终结果文本。
+ *
+ * 每一步先向 Supervisor 请求调度：
+ * - `done`：写 result.md 并结束；
+ * - `human`：向 Human 提问，回答写入历史；
+ * - builder / critic / judge：校验上游产出后调用对应 backend，产出写入历史；Judge 的裁决还要过协议校验。
+ * 步数用完仍未 `done` 时，让 Supervisor 输出一份收尾总结作为结果。
+ */
 export async function runOrchestration(params: RunOrchestrationParams): Promise<string | undefined> {
   const outputs: AgentOutput[] = [];
   const maxTurns = params.maxTurns ?? params.roles.runtime.maxTurns;
@@ -54,7 +66,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
 
   const ignoredSchemaRoles = ignoredRoleOutputSchemas(params.roles);
   if (ignoredSchemaRoles.length > 0) {
-    await params.log.appendTrace({ agent: "Runtime", phase: "input", status: "started", summary: `Ignored outputSchema for ${ignoredSchemaRoles.join(", ")}: only the Judge verdict is machine-checked.`, metadata: { ignoredOutputSchemaRoles: ignoredSchemaRoles } });
+    await params.log.appendTrace({ agent: "Runtime", phase: "input", status: "started", summary: `Ignored outputSchema for ${ignoredSchemaRoles.join(", ")}: only the Judge verdict is machine-checked, against the built-in decision table.`, metadata: { ignoredOutputSchemaRoles: ignoredSchemaRoles } });
   }
 
   for (let step = 1; step <= maxTurns; step += 1) {
@@ -108,7 +120,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       if (!isPermissionBlockedError(error)) {
         throw error;
       }
-      output = formatPermissionBlockedOutput(targetName, dispatch.task, error);
+      output = buildPermissionBlockedOutput(targetName, dispatch.task, error);
       handoffStatus = "failed";
       handoffSummary = `${targetName} was blocked by permissions and returned control to Supervisor.`;
     }
@@ -144,10 +156,20 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
   return forcedFinal;
 }
 
+/**
+ * 列出配置了 `outputSchema` 但会被忽略的角色，用于启动时记警告。
+ *
+ * Runtime 不采用任何角色自带的 schema：Judge 裁决只按内置决策表校验，judge 的 `outputSchema` 至多是角色 prompt 里的提示。
+ */
 function ignoredRoleOutputSchemas(roles: RolesConfig): string[] {
-  return (["supervisor", "builder", "critic"] as AgentRoleName[]).filter((agent) => roles[agent].outputSchema);
+  return (["supervisor", "builder", "critic", "judge"] as AgentRoleName[]).filter(
+    (agent) => roles[agent].outputSchema
+  );
 }
 
+/**
+ * 取某个角色使用的 backend：测试注入的单一 backend 优先，否则按角色配置或 runtime 默认值查找，找不到就抛错。
+ */
 function getAgentBackend(params: RunOrchestrationParams, agent: AgentRoleName): AgentBackend {
   if (params.backend) {
     return params.backend;
@@ -161,6 +183,9 @@ function getAgentBackend(params: RunOrchestrationParams, agent: AgentRoleName): 
   return backend;
 }
 
+/**
+ * 生成角色到 backend 名称的映射，只用于启动日志。
+ */
 function formatAgentBackendMap(params: RunOrchestrationParams): Record<AgentRoleName, string> | string {
   if (params.backend) {
     return params.backend.name;
@@ -174,8 +199,9 @@ function formatAgentBackendMap(params: RunOrchestrationParams): Record<AgentRole
   };
 }
 
-// Every Runtime-initiated agent call shares the same envelope; only the agent, the task
-// text and the optional output schema differ.
+/**
+ * 组装一次 backend 调用的参数。所有 Runtime 发起的调用共用这套参数，只有角色、任务文本和可选的输出 schema 不同。
+ */
 function buildRunParams(
   params: RunOrchestrationParams,
   agent: AgentRoleName,
@@ -196,8 +222,11 @@ function buildRunParams(
   };
 }
 
-// A Critic/Judge dispatch without its upstream agent output can only be answered from
-// invented results, so the Runtime rejects it instead of burning a review turn.
+/**
+ * 在 `runtime.requireUpstreamOutput` 开启时检查 Critic / Judge 派发是否有上游产出，缺失时返回拒绝反馈。
+ *
+ * 没有上游产出的评审只能凭空编造结果，所以 Runtime 直接拒绝，不浪费一轮评审。
+ */
 function validateDispatchPrerequisites(
   params: RunOrchestrationParams,
   dispatch: Dispatch,
@@ -211,19 +240,22 @@ function validateDispatchPrerequisites(
     outputs.some((entry) => entry.agent === name && (entry.output ?? "").trim().length > 0);
 
   if (dispatch.nextAgent === "critic" && !hasAgent("Builder Agent")) {
-    return "Runtime blocked the Critic dispatch because no Builder Agent output exists in this run yet: there is no version, ENTRY_COMMAND, or artifact to review. Dispatch builder first and do not invent upstream agent output in the task.";
+    return buildMissingUpstreamFeedback("critic");
   }
 
   if (dispatch.nextAgent === "judge" && !hasAgent("Builder Agent") && !hasAgent("Critic Agent")) {
-    return "Runtime blocked the Judge dispatch because neither Builder Agent nor Critic Agent has produced output in this run yet: there is nothing to judge. Dispatch builder first and do not invent upstream agent output in the task.";
+    return buildMissingUpstreamFeedback("judge");
   }
 
   return undefined;
 }
 
-// The Judge is the only role whose output is machine-checked: parse once, then reuse
-// the parsed decision for the schema check, the log, and the next
-// dispatch prompt. A non-compliant verdict is re-requested once and then escalated.
+/**
+ * 校验 Judge 的裁决，必要时在同一会话内重试一次，再不合规就升级给 Human。
+ *
+ * Judge 是唯一需要机器校验输出的角色：解析一次，结果同时用于日志和下一轮调度 prompt。
+ * 返回值里 `record` 是 Judge 的合规裁决；`humanRecord` 是 Human 代裁的结果，单独返回，不会被记成 Judge 输出。
+ */
 async function settleJudgeDecision(
   params: RunOrchestrationParams,
   dispatch: Dispatch,
@@ -234,25 +266,24 @@ async function settleJudgeDecision(
   record: JudgeDecisionRecord | undefined;
   humanRecord?: JudgeDecisionRecord;
 }> {
-  const schema = mergeJudgeSchema(params.roles.judge.outputSchema).schema;
-  const firstCheck = checkJudgeOutput(firstOutput, schema);
+  const firstCheck = checkJudgeOutput(firstOutput);
   if (firstCheck.record) {
     return { output: firstOutput, record: firstCheck.record };
   }
 
   await recordJudgeProtocolFailure(params, dispatch, outputs, firstOutput, firstCheck.error);
 
-  const retryTask = buildJudgeRetryTask(firstOutput, firstCheck.error, schema);
+  const retryTask = buildJudgeRetryTask(firstOutput, firstCheck.error);
   let retryOutput: string | undefined;
   try {
     retryOutput = await getAgentBackend(params, "judge").runAgent(
-      buildRunParams(params, "judge", retryTask, schema)
+      buildRunParams(params, "judge", retryTask, judgeJsonSchema)
     );
   } catch (error) {
     if (!isPermissionBlockedError(error)) {
       throw error;
     }
-    retryOutput = formatPermissionBlockedOutput(toAgentName("judge"), retryTask, error);
+    retryOutput = buildPermissionBlockedOutput(toAgentName("judge"), retryTask, error);
   }
 
   outputs.push({
@@ -261,7 +292,7 @@ async function settleJudgeDecision(
     output: retryOutput
   });
 
-  const retryCheck = checkJudgeOutput(retryOutput, schema);
+  const retryCheck = checkJudgeOutput(retryOutput);
   if (retryCheck.record) {
     return { output: retryOutput, record: retryCheck.record };
   }
@@ -276,60 +307,29 @@ async function settleJudgeDecision(
     output: answer
   });
 
-  return { output: retryOutput, record: undefined, humanRecord: buildHumanJudgeRecord(answer) };
+  return { output: retryOutput, record: undefined, humanRecord: resolveHumanJudgeRecord(answer) };
 }
 
-// The Human's pick stands in for the missing Judge verdict. It is kept apart from `record`
-// so it is never logged as a Judge output. An auto-passed answer can
-// never become SATISFIED, so unattended runs cannot approve a result by default.
-function buildHumanJudgeRecord(answer: string | undefined): JudgeDecisionRecord | undefined {
+/**
+ * 把 Human 的回答转换成代替 Judge 的裁决记录；无法识别时返回 undefined。
+ *
+ * 自动作答（AUTO-PASS）永远不会变成 SATISFIED，避免无人值守的运行默认让结果通过。
+ */
+function resolveHumanJudgeRecord(answer: string | undefined): JudgeDecisionRecord | undefined {
   const text = answer ?? "";
   const decision = parseHumanJudgeDecision(text);
   if (!decision || (decision === "SATISFIED" && /^\s*AUTO-PASS/i.test(text))) {
     return undefined;
   }
-
-  const reason = "Human decided after the Judge returned a non-compliant verdict twice.";
-  const fields: Record<string, unknown> =
-    decision === "SATISFIED"
-      ? { reason }
-      : decision === "NOT_SATISFIED"
-        ? {
-            reason,
-            modificationDirection: "The Human judged the goal as not met; see the Human answer in the history.",
-            instructionToSupervisor: "Continue iterating: dispatch Builder or Critic to close the gap the Human saw."
-          }
-        : {
-            reason,
-            question: "The Human could not decide from the result summary.",
-            options: ["Ask the Human a follow-up question with a more specific result summary."],
-            defaultIfBlank: "Ask the Human a follow-up question.",
-            instructionToSupervisor: "Dispatch human with a follow-up question that includes the missing evidence."
-          };
-  return { decision, fields, source: "human" };
+  return buildHumanJudgeRecord(decision, buildHumanJudgeFields(decision));
 }
 
-// NOT_SATISFIED contains "SATISFIED", so the longer names are matched first.
-function parseHumanJudgeDecision(answer: string): JudgeDecision | undefined {
-  const upper = answer.toUpperCase();
-  if (/NOT[_ ]SATISFIED/.test(upper)) {
-    return "NOT_SATISFIED";
-  }
-  if (/NEED[_ ]HUMAN/.test(upper)) {
-    return "NEED_HUMAN";
-  }
-  if (/\bSATISFIED\b/.test(upper)) {
-    return "SATISFIED";
-  }
-  const numbered = answer.match(/^\s*(?:AUTO-PASS\s*:\s*)?([123])\b/i);
-  if (numbered) {
-    return (["SATISFIED", "NOT_SATISFIED", "NEED_HUMAN"] as const)[Number(numbered[1]) - 1];
-  }
-  return undefined;
-}
-
-function checkJudgeOutput(output: string | undefined, schema: Record<string, unknown>): JudgeCheckResult {
-  const structured = parseStructuredJson(judgeBaseSchema, output);
+/**
+ * 解析并校验一次 Judge 输出：必须是单个 JSON 对象，且满足所选裁决在决策表中的必填字段。
+ * 合规时返回裁决记录，否则返回可回填给 Judge 的错误说明。
+ */
+function checkJudgeOutput(output: string | undefined): JudgeCheckResult {
+  const structured = parseStructuredJson(jsonObjectSchema, output);
   if (!structured.ok) {
     return {
       record: undefined,
@@ -339,31 +339,17 @@ function checkJudgeOutput(output: string | undefined, schema: Record<string, unk
     };
   }
 
-  const value = structured.data as Record<string, unknown>;
   const check = checkJudgeStructuredPayload(structured.data);
-  if (!check.passed || !check.decision) {
+  if (!check.passed || !check.decision || !check.value) {
     return { record: undefined, error: formatJudgeValidationFailure(check) };
   }
 
-  const issues = validateAgainstJsonSchema(schema, value);
-  if (issues.length > 0) {
-    return {
-      record: undefined,
-      error: `Judge output did not match the judge outputSchema. ${formatSchemaIssues(issues)}`
-    };
-  }
-
-  const contradictions = judgeMirrorProblems(value, schema);
-  if (contradictions.length > 0) {
-    return {
-      record: undefined,
-      error: `Judge output contradicts itself. ${contradictions.join("; ")}`
-    };
-  }
-
-  return { record: { decision: check.decision, fields: value }, error: "" };
+  return { record: { decision: check.decision, fields: check.value }, error: "" };
 }
 
+/**
+ * 记录一次 Judge 协议失败：写入日志，并把 Runtime 反馈追加到历史，让 Supervisor 知道这次裁决未被采纳。
+ */
 async function recordJudgeProtocolFailure(
   params: RunOrchestrationParams,
   dispatch: Dispatch,
@@ -371,7 +357,7 @@ async function recordJudgeProtocolFailure(
   output: string | undefined,
   protocolError: string
 ): Promise<void> {
-  const feedback = `Runtime blocked Judge approval because Judge output did not satisfy the required protocol. ${protocolError}`;
+  const feedback = buildJudgeProtocolFailureFeedback(protocolError);
   await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: feedback, input: dispatch.task, output });
   outputs.push({
     agent: "Runtime",
@@ -380,6 +366,9 @@ async function recordJudgeProtocolFailure(
   });
 }
 
+/**
+ * 从裁决记录中只取该裁决的必填字段，生成写入日志的 metadata。
+ */
 function judgeDecisionMetadata(record: JudgeDecisionRecord): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   for (const { key } of judgeDecisionFields(record.decision)) {
@@ -388,6 +377,12 @@ function judgeDecisionMetadata(record: JudgeDecisionRecord): Record<string, unkn
   return { judgeDecision: record.decision, judgeFields: fields };
 }
 
+/**
+ * 向 Supervisor 请求下一步调度，最多尝试两次。
+ *
+ * 先按 JSON 协议解析；整段都是 JSON 却不合规时直接视为失败，不再从中读取 NEXT_AGENT 行，
+ * 避免误读 task 里引用的文本。只有散文输出才回退到旧的行格式。两次都失败则抛错，整轮运行失败。
+ */
 async function requestDispatch(
   params: RunOrchestrationParams,
   outputs: AgentOutput[],
@@ -396,7 +391,6 @@ async function requestDispatch(
 ): Promise<Dispatch> {
   let task = buildDispatchTask(params, outputs, step, latestJudgeDecision);
   let lastOutput = "";
-  let lastError = "";
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const backend = getAgentBackend(params, "supervisor");
@@ -407,47 +401,55 @@ async function requestDispatch(
     if (structured.ok) {
       return structured.data;
     }
-    lastError = structured.error;
-
-    const dispatch = parseDispatch(dispatchText);
+    const dispatch = structured.wholeJson ? undefined : parseDispatch(dispatchText);
     if (dispatch) {
       return dispatch;
     }
-    lastError = structured.sawJson
-      ? structured.error
-      : `${structured.error}; the legacy NEXT_AGENT/TASK line format was also invalid`;
 
     await params.log.appendTrace({ agent: "Supervisor Agent", phase: "error", status: "failed", summary: "Supervisor dispatch output did not match the required protocol.", output: dispatchText });
-    task = buildDispatchRetryTask(lastOutput, lastError);
+    task = buildDispatchRetryTask(lastOutput, structured.error, !structured.sawJson);
   }
 
   throw new Error(`Supervisor returned invalid dispatch format after retry. Output: ${lastOutput}`);
 }
 
+/**
+ * 返回某个角色调用时下发给 backend 的输出 schema：只有 Judge 有，其余角色输出自由文本。
+ */
 function effectiveAgentOutputSchema(
   params: RunOrchestrationParams,
   agent: AgentRoleName
 ): unknown | undefined {
-  if (agent !== "judge") {
-    return undefined;
-  }
-  return mergeJudgeSchema(params.roles.judge.outputSchema).schema;
+  return agent === "judge" ? judgeJsonSchema : undefined;
 }
 
+// NEXT_AGENT 必须独占一行，散文或回显的协议模板（如 `NEXT_AGENT: builder | critic | ...`）都不会匹配；有多行时取最后一行。
+const legacyAgentLinePattern = /^[ \t]*NEXT_AGENT[ \t]*:[ \t]*(builder|critic|judge|human|done)[ \t]*$/gim;
+// TASK 必须出现在选中的 NEXT_AGENT 行之后的第一个非空行。
+const legacyTaskPattern = /^\s*TASK[ \t]*:([\s\S]*)$/i;
+
+/**
+ * 按旧的 `NEXT_AGENT:` / `TASK:` 行格式解析调度，只作 JSON 解析失败后的兜底；解析不出时返回 undefined。
+ */
 function parseDispatch(value: string | undefined): Dispatch | undefined {
-  const text = value ?? "";
-  const agentMatch = text.match(/NEXT_AGENT\s*:\s*(builder|critic|judge|human|done)/i);
-  const taskMatch = text.match(/TASK\s*:\s*([\s\S]*)/i);
-  if (!agentMatch || !taskMatch) {
+  const text = stripCodeFence(value ?? "");
+  const agentLine = [...text.matchAll(legacyAgentLinePattern)].at(-1);
+  if (!agentLine) {
     return undefined;
   }
 
-  return {
-    nextAgent: agentMatch[1].toLowerCase() as DispatchAgent,
-    task: taskMatch?.[1]?.trim() || text.trim()
-  };
+  const rest = text.slice(agentLine.index + agentLine[0].length);
+  const task = rest.match(legacyTaskPattern)?.[1]?.trim();
+  if (!task) {
+    return undefined;
+  }
+
+  return { nextAgent: agentLine[1].toLowerCase() as DispatchAgent, task };
 }
 
+/**
+ * 把裁决校验结果整理成一句错误说明：缺 decision 时列出可选值，否则分别列出缺失、为空和非法的字段。
+ */
 function formatJudgeValidationFailure(validation: JudgeValidation): string {
   if (!validation.decision) {
     const decisions = judgeDecisionSpecArrays.map((spec) => spec.decision).join(", ");
@@ -461,26 +463,18 @@ function formatJudgeValidationFailure(validation: JudgeValidation): string {
   if (validation.empty.length > 0) {
     parts.push(`Empty fields: ${validation.empty.join(", ")}.`);
   }
+  if (validation.invalid.length > 0) {
+    parts.push(`Invalid fields: ${validation.invalid.join("; ")}.`);
+  }
   return parts.join(" ");
 }
 
+/**
+ * 按错误信息中的关键词判断 backend 调用是否因权限、审批或沙箱被阻塞。
+ */
 function isPermissionBlockedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /\b(permission|approval|denied|not allowed|disallowed|forbidden|sandbox|read-only|readonly|operation not permitted|eacces|eperm)\b/i.test(
     message
   );
-}
-
-function formatPermissionBlockedOutput(agentName: string, task: string, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return `PERMISSION_BLOCKED
-Agent: ${agentName}
-Task:
-${task}
-
-Reason:
-${message}
-
-Required handoff:
-Return control to Supervisor. Supervisor must ask the human to approve, deny, or modify the blocked action before retrying.`;
 }

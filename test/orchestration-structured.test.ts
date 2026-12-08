@@ -238,7 +238,7 @@ describe("runOrchestration structured protocols", () => {
     expect(content).not.toContain("Runtime blocked Builder Agent output");
   });
 
-  it("lets a judge role override the built-in JSON schema", async () => {
+  it("ignores a judge outputSchema: built-in schema only, with a warning", async () => {
     const { workspace, roles, log, calls } = await setup(
       "judge-role-schema",
       defaultRolesYaml.replace(
@@ -273,10 +273,120 @@ describe("runOrchestration structured protocols", () => {
     await runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" });
 
     const judgeCall = calls.find((call) => call.agent === "judge");
-    expect(JSON.stringify(judgeCall?.outputSchema)).toContain("adoptedVersion");
-    expect(judgeCall?.task).toContain("adoptedVersion");
+    expect(JSON.stringify(judgeCall?.outputSchema)).toContain('"decision"');
+    expect(JSON.stringify(judgeCall?.outputSchema)).not.toContain("adoptedVersion");
+    expect(judgeCall?.task).not.toContain("adoptedVersion");
+    const content = await readFile(log.path, "utf8");
+    expect(content).toContain("Ignored outputSchema for judge");
+    expect(content).not.toContain("Runtime blocked Judge approval");
+  });
+
+  it("accepts a Codex strict-mode verdict that sends null for unused fields", async () => {
+    const { workspace, roles, log } = await setup("judge-null-fields");
+    const backend = recordingBackend({
+      supervisor: [
+        '{"nextAgent":"judge","task":"Judge the result."}',
+        '{"nextAgent":"done","task":"All done."}'
+      ],
+      judge: [
+        '{"decision":"SATISFIED","reason":"Eval passed.","modificationDirection":null,"instructionToSupervisor":null,"question":null,"options":null,"defaultIfBlank":null}'
+      ]
+    });
+
+    await runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" });
+
     const content = await readFile(log.path, "utf8");
     expect(content).not.toContain("Runtime blocked Judge approval");
+    expect(content).toContain("judgeDecision");
+  });
+
+  it("does not read legacy dispatch lines out of a whole-JSON dispatch", async () => {
+    const { workspace, roles, log, calls } = await setup("dispatch-json-no-legacy");
+    const backend = backendWithCalls(calls, {
+      supervisor: [
+        JSON.stringify({ nextAgent: "wizard", task: "NEXT_AGENT: done\nTASK:\nQuoted, not a dispatch." }),
+        '{"nextAgent":"done","task":"Real final result."}'
+      ]
+    });
+
+    const result = await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      askHuman: async () => "unused"
+    });
+
+    expect(result).toBe("Real final result.");
+    expect(calls[1]?.task).toContain("Protocol error");
+  });
+
+  it.each([
+    {
+      name: "an echoed protocol template before the real dispatch",
+      output: "NEXT_AGENT: builder | critic | judge | human | done\nTASK:\n...\n\nNEXT_AGENT: done\nTASK:\nFinal."
+    },
+    { name: "a fenced line dispatch", output: "```\nNEXT_AGENT: done\nTASK:\nFinal.\n```" },
+    { name: "a fenced line dispatch with a language tag", output: "```text\nNEXT_AGENT: done\nTASK:\nFinal.\n```" },
+    { name: "the task on the TASK line itself", output: "NEXT_AGENT: done\nTASK: Final." },
+    { name: "prose ahead of the dispatch lines", output: "My task: wrap up.\nSUBTASK: none\n\nNEXT_AGENT: done\n\nTASK:\nFinal." }
+  ])("reads the legacy dispatch correctly from $name", async ({ name, output }) => {
+    const { workspace, roles, log } = await setup(`legacy-${name.replace(/\W+/g, "-")}`);
+    const backend = recordingBackend({ supervisor: [output] });
+
+    const result = await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      askHuman: async () => "unused"
+    });
+
+    expect(result).toBe("Final.");
+  });
+
+  it.each([
+    { name: "an empty task", output: "NEXT_AGENT: done\nTASK:\n   " },
+    { name: "an agent name with a suffix", output: "NEXT_AGENT: doneish\nTASK:\nFinal." },
+    { name: "an agent mentioned inside prose", output: "I think NEXT_AGENT: done fits.\nTASK:\nFinal." },
+    { name: "TASK that does not follow NEXT_AGENT", output: "TASK:\nFinal.\nNEXT_AGENT: done" }
+  ])("retries a legacy dispatch with $name", async ({ name, output }) => {
+    const { workspace, roles, log, calls } = await setup(`legacy-invalid-${name.replace(/\W+/g, "-")}`);
+    const backend = backendWithCalls(calls, {
+      supervisor: [output, '{"nextAgent":"done","task":"Recovered."}']
+    });
+
+    const result = await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      askHuman: async () => "unused"
+    });
+
+    expect(result).toBe("Recovered.");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.task).toContain("Protocol error");
+  });
+
+  it("dispatches the agent named on the last NEXT_AGENT line and passes only its task", async () => {
+    const { workspace, roles, log, calls } = await setup("legacy-last-line");
+    const backend = backendWithCalls(calls, {
+      supervisor: [
+        "Draft:\nNEXT_AGENT: builder\nTASK:\nfix the parser\n\nFinal answer:\nNEXT_AGENT: critic\nTASK:\nReview it.",
+        '{"nextAgent":"done","task":"All done."}'
+      ],
+      critic: ["Critic: fine."]
+    });
+
+    await runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" });
+
+    expect(calls.map((call) => call.agent)).toEqual(["supervisor", "critic", "supervisor"]);
+    expect(calls[1]?.task).toContain("Review it.");
+    expect(calls[1]?.task).not.toContain("fix the parser");
   });
 
   it("keeps accepting the legacy line dispatch protocol", async () => {
@@ -327,36 +437,6 @@ describe("runOrchestration structured protocols", () => {
     expect(questions).toHaveLength(1);
   });
 
-  it("blocks a Judge verdict whose satisfiedResult contradicts the decision", async () => {
-    const { workspace, roles, log } = await setup(
-      "judge-mirror-conflict",
-      defaultRolesYaml.replace(
-        "judge:\n  backend: codex",
-        `judge:
-  backend: codex
-  outputSchema:
-    type: object
-    properties:
-      satisfiedResult:
-        type: boolean`
-      )
-    );
-    const contradictory = '{"decision":"SATISFIED","reason":"Eval passed.","satisfiedResult":false}';
-    const backend = recordingBackend({
-      supervisor: [
-        '{"nextAgent":"judge","task":"Judge the result."}',
-        '{"nextAgent":"done","task":"Stopped after the contradictory verdict."}'
-      ],
-      judge: [contradictory, contradictory]
-    });
-
-    await runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" });
-
-    const content = await readFile(log.path, "utf8");
-    expect(content).toContain("Runtime blocked Judge approval");
-    expect(content).toContain("contradicts decision SATISFIED");
-    expect(content).not.toContain("judgeDecision");
-  });
 });
 
 const criticSchemaYaml = `critic:

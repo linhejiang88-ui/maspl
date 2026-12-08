@@ -166,16 +166,17 @@ Follow your role prompt and return your result to Supervisor.
 
 `runAgent` 收到的 `AgentRunParams.task` 就是上面构建好的完整 context。
 
-- **Codex**：`buildPrompt` 把 `roles.<agent>.prompt` 放在最前，再拼 `Goal / cwd / workspace / Task: <params.task>`。
-- **Claude**：`roles.<agent>.prompt` 作为 `systemPrompt.append`，用户 prompt 是 `Goal / cwd / workspace / Task: <params.task>`。
+- **Codex**：`buildPrompt` 把 `roles.<agent>.prompt` 放在最前，后面直接接 `params.task`。
+- **Claude**：`roles.<agent>.prompt` 作为 `systemPrompt.append`，用户 prompt 就是 `params.task`。
+- adapter 不再额外拼 `Goal / cwd / workspace`：这三段只由 `prompts.ts` 的 `buildDispatchTask` / `buildAgentTask` 写一次。重试类任务（`buildDispatchRetryTask`、`buildJudgeRetryTask`）不带这三段，因为它们在同一会话内续接，前文已有。
 - 两个 adapter 都按角色保存 session（Codex 的 thread，Claude 的 `resume` session id），同一 Agent 的多次调用在 backend 侧续接同一会话。不同 Agent 不共用 session id，`agent-sessions.json` 记录对应关系。
 
 ## 4. 特殊 handoff
 
 | 场景 | 行为 |
 | --- | --- |
-| Judge 输出不合规 | `settleJudgeDecision` 在同一 Judge 会话内用 `buildJudgeRetryTask` 重试一次。仍不合规则升级为人工问题（`buildJudgeEscalationQuestion`）：问题里附 result summary，Human 在 `SATISFIED / NOT_SATISFIED / NEED_HUMAN` 中选一个，默认 `NOT_SATISFIED`。选择经 `buildHumanJudgeRecord` 解析后，作为带"由 Human 选择"标注的 `Latest Judge decision` 交给 Supervisor。两次非法输出都保留在历史里 |
-| Agent 因权限被阻塞 | 捕获权限类错误，生成 `PERMISSION_BLOCKED` 文本作为该 Agent 的产出，handoff 状态记为 `failed`，控制权回到 Supervisor，由它去问人。非权限类错误直接抛出 |
+| Judge 输出不合规 | `settleJudgeDecision` 在同一 Judge 会话内用 `buildJudgeRetryTask` 重试一次。仍不合规则升级为人工问题（`buildJudgeEscalationQuestion`）：问题里附 result summary，Human 在 `SATISFIED / NOT_SATISFIED / NEED_HUMAN` 中选一个，默认 `NOT_SATISFIED`。选择经 `parseHumanJudgeDecision` 解析、`buildHumanJudgeRecord` 按决策表校验后，作为带"由 Human 选择"标注的 `Latest Judge decision` 交给 Supervisor。两次非法输出都保留在历史里 |
+| Agent 因权限被阻塞 | 捕获权限类错误，用 `buildPermissionBlockedOutput` 生成 `PERMISSION_BLOCKED` 文本作为该 Agent 的产出，handoff 状态记为 `failed`，控制权回到 Supervisor，由它去问人。非权限类错误直接抛出 |
 | 派发预算耗尽 | 循环超过 `maxTurns` 后，Runtime 用 `buildForcedFinalTask(outputs)` 让 Supervisor 总结当前状态，写入 `result.md` |
 
 ## 5. 可观测性
@@ -192,4 +193,4 @@ Follow your role prompt and return your result to Supervisor.
 这些来自当前实现，改动前需要知道：
 
 - 历史全量传递，没有截断。运行越长，每次 handoff 的 prompt 越大。
-- Codex 的 `buildPrompt` 和 Claude 的 prompt 会再包一层 `Goal / cwd / workspace`，而 `buildAgentTask` 已经包含这三段，所以目标 Agent 实际会看到两遍。
+- Codex 每次调用都会把角色 prompt 放在任务前面重发一遍，即使 thread 是续接的。

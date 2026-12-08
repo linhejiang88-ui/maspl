@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
+import { buildHumanJudgeFields, buildJudgeEscalationQuestion } from "../src/orchestration/prompts.js";
 import {
+  buildHumanJudgeRecord,
   checkJudgeStructuredPayload,
   dispatchJsonSchema,
   dispatchOutputSchema,
+  humanJudgeChoiceArrays,
   judgeDecisionSpecArrays,
   judgeJsonSchema,
+  judgeOutputSchema,
   judgeProtocolInstruction,
-  judgeMirrorProblems,
-  judgeProtocolInstructionFor,
-  mergeJudgeSchema,
+  parseHumanJudgeDecision,
   parseStructuredJson,
-  formatSchemaIssues,
-  structuredOutputInstruction,
-  validateAgainstJsonSchema
+  structuredOutputInstruction
 } from "../src/orchestration/protocols.js";
 
 describe("parseStructuredJson", () => {
@@ -46,6 +46,7 @@ describe("parseStructuredJson", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.sawJson).toBe(false);
+      expect(result.wholeJson).toBe(false);
     }
   });
 
@@ -55,7 +56,21 @@ describe("parseStructuredJson", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.sawJson).toBe(true);
+      expect(result.wholeJson).toBe(true);
       expect(result.error).toContain("nextAgent");
+    }
+  });
+
+  it("marks JSON embedded in prose as not a whole JSON document", () => {
+    const result = parseStructuredJson(
+      dispatchOutputSchema,
+      'NEXT_AGENT: builder\nTASK:\nWrite {"nextAgent":"wizard","task":"x"} to the fixture.'
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.sawJson).toBe(true);
+      expect(result.wholeJson).toBe(false);
     }
   });
 });
@@ -67,9 +82,10 @@ describe("dispatch protocol schema", () => {
     }
   });
 
-  it("rejects missing or empty task", () => {
+  it("rejects missing, empty, or blank task", () => {
     expect(dispatchOutputSchema.safeParse({ nextAgent: "done" }).success).toBe(false);
     expect(dispatchOutputSchema.safeParse({ nextAgent: "done", task: "" }).success).toBe(false);
+    expect(dispatchOutputSchema.safeParse({ nextAgent: "done", task: "  \n " }).success).toBe(false);
   });
 
   it("exposes required fields in the JSON Schema", () => {
@@ -86,6 +102,7 @@ describe("judge protocol schema", () => {
 
     expect(check.passed).toBe(true);
     expect(check.decision).toBe("SATISFIED");
+    expect(check.value).toEqual({ decision: "SATISFIED", reason: "tests pass" });
   });
 
   it("rejects SATISFIED without a reason", () => {
@@ -93,6 +110,7 @@ describe("judge protocol schema", () => {
 
     expect(check.passed).toBe(false);
     expect(check.missing).toEqual(["Reason"]);
+    expect(check.value).toBeUndefined();
   });
 
   it("flags missing NOT_SATISFIED fields with legacy labels", () => {
@@ -100,6 +118,18 @@ describe("judge protocol schema", () => {
 
     expect(check.passed).toBe(false);
     expect(check.missing).toEqual(["Modification direction", "Instruction to Supervisor"]);
+  });
+
+  it("treats null required fields as missing", () => {
+    const check = checkJudgeStructuredPayload({
+      decision: "NOT_SATISFIED",
+      reason: "missing eval",
+      modificationDirection: null,
+      instructionToSupervisor: "Dispatch critic."
+    });
+
+    expect(check.passed).toBe(false);
+    expect(check.missing).toEqual(["Modification direction"]);
   });
 
   it("flags blank NEED_HUMAN fields", () => {
@@ -116,13 +146,38 @@ describe("judge protocol schema", () => {
     expect(check.empty).toEqual(["Options", "Default if blank"]);
   });
 
-  it("keeps project-specific fields", () => {
+  it("reports wrongly typed fields as invalid", () => {
+    const check = checkJudgeStructuredPayload({
+      decision: "NOT_SATISFIED",
+      reason: "missing eval",
+      modificationDirection: "rerun",
+      instructionToSupervisor: 5
+    });
+
+    expect(check.passed).toBe(false);
+    expect(check.invalid.join(" ")).toContain("instructionToSupervisor");
+  });
+
+  it("accepts null for fields the decision does not require", () => {
+    const check = checkJudgeStructuredPayload({
+      decision: "SATISFIED",
+      reason: "eval passed",
+      modificationDirection: null,
+      instructionToSupervisor: null,
+      question: null,
+      options: null,
+      defaultIfBlank: null
+    });
+
+    expect(check.passed).toBe(true);
+  });
+
+  it("ignores fields outside the built-in contract", () => {
     const check = checkJudgeStructuredPayload({
       decision: "SATISFIED",
       reason: "eval passed",
       adoptedVersion: "code/v3",
-      round: "3/8",
-      satisfiedResult: true
+      satisfiedResult: false
     });
 
     expect(check.passed).toBe(true);
@@ -156,29 +211,23 @@ describe("judge protocol schema", () => {
       ["reason"],
       ["reason", "question", "options", "defaultIfBlank", "instructionToSupervisor"]
     ]);
+    for (const spec of judgeDecisionSpecArrays) {
+      expect(judgeOutputSchema.safeParse(spec.example).success, spec.decision).toBe(true);
+    }
   });
 
-  it("requires each decision's fields in the JSON Schema branches", () => {
+  it("exposes one flat object schema with only the built-in fields", () => {
     const schema = judgeJsonSchema as {
+      type?: string;
       required?: string[];
-      anyOf?: { properties: { decision: { const: string } }; required: string[] }[];
-      properties?: Record<string, { minLength?: number; minItems?: number }>;
+      additionalProperties?: boolean;
+      properties: Record<string, { minLength?: number; minItems?: number }>;
     };
 
-    expect(schema.required).toEqual(["decision"]);
-    expect(schema.anyOf?.map((branch) => [branch.properties.decision.const, branch.required])).toEqual([
-      ["NOT_SATISFIED", ["decision", "reason", "modificationDirection", "instructionToSupervisor"]],
-      ["SATISFIED", ["decision", "reason"]],
-      ["NEED_HUMAN", ["decision", "reason", "question", "options", "defaultIfBlank", "instructionToSupervisor"]]
-    ]);
-    expect(schema.properties?.reason.minLength).toBe(1);
-    expect(schema.properties?.options.minItems).toBe(1);
-  });
-
-  it("keeps project fields out of the built-in schema", () => {
-    const properties = (judgeJsonSchema as { properties: Record<string, unknown> }).properties;
-
-    expect(Object.keys(properties).sort()).toEqual([
+    expect(schema.type).toBe("object");
+    expect(schema.required).toEqual(["decision", "reason"]);
+    expect(schema.additionalProperties).toBe(false);
+    expect(Object.keys(schema.properties).sort()).toEqual([
       "decision",
       "defaultIfBlank",
       "instructionToSupervisor",
@@ -187,31 +236,8 @@ describe("judge protocol schema", () => {
       "question",
       "reason"
     ]);
-  });
-
-  it("merges role extras without letting them override built-in fields", () => {
-    const merged = mergeJudgeSchema({
-      type: "object",
-      properties: {
-        adoptedVersion: { type: "string" },
-        reason: { type: "number" }
-      },
-      required: ["adoptedVersion"],
-      additionalProperties: false
-    });
-
-    const schema = merged.schema as {
-      properties: Record<string, unknown>;
-      required: string[];
-      additionalProperties?: boolean;
-      anyOf?: unknown[];
-    };
-    expect(schema.properties.adoptedVersion).toEqual({ type: "string" });
-    expect(schema.properties.reason).toMatchObject({ type: "string", minLength: 1 });
-    expect(schema.required.sort()).toEqual(["adoptedVersion", "decision"]);
-    expect(schema.additionalProperties).toBe(false);
-    expect(schema.anyOf).toHaveLength(3);
-    expect(merged.warnings.join(" ")).toContain('property "reason" is built in');
+    expect(schema.properties.reason.minLength).toBe(1);
+    expect(schema.properties.options.minItems).toBe(1);
   });
 
   it("renders the schema, field rules, and examples into the instruction", () => {
@@ -222,6 +248,7 @@ describe("judge protocol schema", () => {
     expect(judgeProtocolInstruction).toContain(
       "- NEED_HUMAN requires non-empty reason, question, options (numbered choices with impacts), defaultIfBlank, and instructionToSupervisor."
     );
+    expect(judgeProtocolInstruction).toContain("- Fields the chosen decision does not require may be omitted or null.");
   });
 
   it("lists the NOT_SATISFIED example before the SATISFIED example", () => {
@@ -233,36 +260,6 @@ describe("judge protocol schema", () => {
     expect(satisfiedAt).toBeGreaterThan(notSatisfiedAt);
   });
 
-  it("flags a satisfiedResult that contradicts the decision", () => {
-    const schema = mergeJudgeSchema({
-      type: "object",
-      properties: { satisfiedResult: { type: "boolean" } }
-    }).schema;
-
-    expect(judgeMirrorProblems({ decision: "SATISFIED", satisfiedResult: false }, schema)).toEqual([
-      "satisfiedResult (false) contradicts decision SATISFIED"
-    ]);
-    expect(judgeMirrorProblems({ decision: "NOT_SATISFIED", satisfiedResult: true }, schema)).toEqual([
-      "satisfiedResult (true) contradicts decision NOT_SATISFIED"
-    ]);
-    expect(judgeMirrorProblems({ decision: "SATISFIED", satisfiedResult: true }, schema)).toEqual([]);
-    expect(judgeMirrorProblems({ decision: "NOT_SATISFIED", satisfiedResult: false }, schema)).toEqual([]);
-  });
-
-  it("ignores satisfiedResult when the judge schema does not declare it", () => {
-    expect(judgeMirrorProblems({ decision: "SATISFIED", satisfiedResult: false }, judgeJsonSchema)).toEqual([]);
-  });
-
-  it("renders merged extras into a custom judge instruction", () => {
-    const instruction = judgeProtocolInstructionFor(mergeJudgeSchema({
-      type: "object",
-      properties: { adoptedVersion: { type: "string" } }
-    }).schema);
-
-    expect(instruction).toContain("adoptedVersion");
-    expect(instruction).toContain("Examples:");
-  });
-
   it("renders custom schemas", () => {
     const instruction = structuredOutputInstruction("Custom", { type: "object" }, ["- rule"]);
 
@@ -271,99 +268,46 @@ describe("judge protocol schema", () => {
   });
 });
 
-describe("validateAgainstJsonSchema", () => {
-  const criticSchema = {
-    type: "object",
-    properties: {
-      evalStatus: { type: "string", enum: ["PASS", "FAIL", "NOT_READY_FOR_JUDGE"] },
-      meanF1: { type: ["number", "null"] },
-      perClassF1: { type: "object", additionalProperties: { type: "number" } },
-      callsUsed: {
-        type: "object",
-        properties: { agent: { type: "number" }, classifierInference: { type: "number" } },
-        required: ["agent"],
-        additionalProperties: false
-      },
-      findings: { type: "string" }
-    },
-    required: ["evalStatus", "meanF1", "findings"],
-    additionalProperties: false
-  };
+describe("human judge verdict", () => {
+  it("offers every decision in the table exactly once", () => {
+    const tableDecisions = judgeDecisionSpecArrays.map((spec) => spec.decision).sort();
 
-  it("accepts a matching payload", () => {
-    const issues = validateAgainstJsonSchema(criticSchema, {
-      evalStatus: "PASS",
-      meanF1: 0.91,
-      perClassF1: { sad: 0.8 },
-      callsUsed: { agent: 3, classifierInference: 800 },
-      findings: "looks good"
+    expect([...humanJudgeChoiceArrays].sort()).toEqual(tableDecisions);
+  });
+
+  it("numbers the escalation question in the same order the parser reads", () => {
+    const question = buildJudgeEscalationQuestion("prose", "not JSON", []);
+
+    humanJudgeChoiceArrays.forEach((decision, index) => {
+      const number = String(index + 1);
+      expect(question).toContain(`${number}. ${decision}:`);
+      expect(parseHumanJudgeDecision(number)).toBe(decision);
+      expect(parseHumanJudgeDecision(`AUTO-PASS: ${number}`)).toBe(decision);
     });
-
-    expect(issues).toEqual([]);
+    expect(question).toContain("Default if blank: 2. NOT_SATISFIED");
   });
 
-  it("accepts null for nullable union types", () => {
-    const issues = validateAgainstJsonSchema(criticSchema, {
-      evalStatus: "NOT_READY_FOR_JUDGE",
-      meanF1: null,
-      findings: "prediction file missing"
-    });
-
-    expect(issues).toEqual([]);
+  it("parses named decisions with NOT_SATISFIED ahead of SATISFIED", () => {
+    expect(parseHumanJudgeDecision("not satisfied, keep going")).toBe("NOT_SATISFIED");
+    expect(parseHumanJudgeDecision("NEED HUMAN")).toBe("NEED_HUMAN");
+    expect(parseHumanJudgeDecision("satisfied")).toBe("SATISFIED");
+    expect(parseHumanJudgeDecision("4")).toBeUndefined();
+    expect(parseHumanJudgeDecision("")).toBeUndefined();
   });
 
-  it("reports missing required fields with schema paths", () => {
-    const issues = validateAgainstJsonSchema(criticSchema, { evalStatus: "PASS" });
-    const text = formatSchemaIssues(issues);
+  it("builds a Human record that passes the decision table for every decision", () => {
+    for (const decision of humanJudgeChoiceArrays) {
+      const record = buildHumanJudgeRecord(decision, buildHumanJudgeFields(decision));
 
-    expect(text).toContain("$.meanF1: is required");
-    expect(text).toContain("$.findings: is required");
+      expect(record.decision).toBe(decision);
+      expect(record.source).toBe("human");
+      expect(checkJudgeStructuredPayload(record.fields).passed).toBe(true);
+    }
   });
 
-  it("rejects enum violations and wrong types", () => {
-    const issues = validateAgainstJsonSchema(criticSchema, {
-      evalStatus: "MAYBE",
-      meanF1: "0.9",
-      findings: "x"
-    });
-    const text = formatSchemaIssues(issues);
-
-    expect(text).toContain("$.evalStatus: must be one of");
-    expect(text).toContain("$.meanF1: expected number or null");
-  });
-
-  it("rejects unexpected fields when additionalProperties is false", () => {
-    const issues = validateAgainstJsonSchema(criticSchema, {
-      evalStatus: "PASS",
-      meanF1: 0.9,
-      findings: "x",
-      extraNote: "hi"
-    });
-
-    expect(formatSchemaIssues(issues)).toContain("$.extraNote: unexpected field not in the schema");
-  });
-
-  it("validates nested objects and map values", () => {
-    const issues = validateAgainstJsonSchema(criticSchema, {
-      evalStatus: "PASS",
-      meanF1: 0.9,
-      perClassF1: { sad: "0.8" },
-      callsUsed: { classifierInference: "many" },
-      findings: "x"
-    });
-    const text = formatSchemaIssues(issues);
-
-    expect(text).toContain("$.perClassF1.sad: expected number");
-    expect(text).toContain("$.callsUsed.agent: is required");
-    expect(text).toContain("$.callsUsed.classifierInference: expected number");
-  });
-
-  it("validates array items", () => {
-    const issues = validateAgainstJsonSchema(
-      { type: "array", items: { type: "string" } },
-      ["a", 2]
+  it("rejects a Human record that misses a required field", () => {
+    expect(() => buildHumanJudgeRecord("NOT_SATISFIED", { reason: "only a reason" })).toThrow(
+      /Human NOT_SATISFIED record does not satisfy the Judge decision table/
     );
-
-    expect(formatSchemaIssues(issues)).toContain("$[1]: expected string");
   });
 });

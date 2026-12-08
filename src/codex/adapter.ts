@@ -2,6 +2,7 @@ import { isRecord, toAgentName } from "../backend/agent-name.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
 import type { CodexSandboxMode } from "../types.js";
+import { toCodexOutputSchema } from "./output-schema.js";
 import { loadCodexSdk, type CodexSdkModule } from "./sdk-loader.js";
 
 const codexSandboxEnvVar = "MASPL_CODEX_SANDBOX";
@@ -105,7 +106,7 @@ async function runCodexAgent(
     let startedTurns = 0;
     const result = await thread.runStreamed(buildPrompt(params), {
       signal: abortController.signal,
-      outputSchema: params.outputSchema
+      outputSchema: params.outputSchema === undefined ? undefined : toCodexOutputSchema(params.outputSchema)
     });
 
     for await (const event of result.events) {
@@ -145,19 +146,15 @@ async function runCodexAgent(
   }
 }
 
+/**
+ * 构建发给 Codex 的单轮输入：角色 prompt 加 Runtime 给出的任务。
+ *
+ * Codex 没有独立的 system prompt，所以角色 prompt 放在任务前面。
+ * Goal、工作目录和 workspace 已由 `orchestration/prompts.ts` 写进任务，这里不再重复。
+ */
 function buildPrompt(params: CodexAgentRunParams): string {
   return `${roleFor(params).prompt}
 
-Goal:
-${params.goal}
-
-Current working directory:
-${params.workingDirectory}
-
-MASPL workspace:
-${params.workspace}
-
-Task:
 ${params.task}`;
 }
 
