@@ -59,13 +59,7 @@ pnpm run build
 
 ## Configure Roles
 
-Create a default roles file:
-
-```bash
-node dist/cli.js init-roles
-```
-
-This creates `agentroles.yaml` with prompts, permissions, tool scopes, runtime budget, and backend defaults for the four agents.
+The `agentroles.yaml` at the repository root is the default roles file: prompts, permissions, tool scopes, runtime budget, and backend defaults for the four agents. To use MASPL in another project, copy it and edit as needed.
 
 ## Run
 
@@ -154,6 +148,7 @@ The model's final conclusion document is also written to the MASPL artifact work
 - With `runtime.requireUpstreamOutput: true` the Runtime rejects a Critic dispatch while no Builder output exists and a Judge dispatch while neither Builder nor Critic output exists, and feeds the protocol error back to the Supervisor so it cannot review invented upstream results. It defaults to `false` and is enabled in `examples/simple_chinese_emo`.
 - Builder is the only role intended to modify the workspace.
 - Human-in-the-Loop uses `nextAgent: "human"`; no backend-specific human MCP tool is required. The Runtime never injects execution-approval questions: the human channel opens only for a Supervisor `human` dispatch or after two invalid Judge verdicts.
+- `runtime.timeoutMs` (default 1800000, 30 minutes) is only a reminder interval: each time a single agent call has run that long, the Runtime writes a reminder to the realtime output and `session.md`, and the call keeps going. Only `maxTurns` stops an agent: when it is exceeded, the Runtime hands `AGENT_INTERRUPTED` back to the Supervisor as that agent's output instead of ending the run. An interruption does not stop background processes the agent started.
 - With `--auto-pass-human` (or `runtime.autoPassHuman: true`) human confirmation auto-passes: `nextAgent: "human"` never interrupts the run, and the session log records the default assumption used behind an `AUTO-PASS` marker.
 
   The default answer is read from the real option list in the question: the numbered list under an `选项:` / `Options:` heading wins, otherwise the last numbered list. The default entry is resolved in order `defaultIfBlank` → a `Default if blank: …` line → an inline `（Default if blank）` annotation on an option → `留空视为选项 N`, and finally the first option.

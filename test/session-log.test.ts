@@ -5,12 +5,12 @@ import { createSessionLog } from "../src/logging/session-log.js";
 
 const workspace = path.join("/private/tmp", `maspl-test-${process.pid}`);
 
-describe("createSessionLog", () => {
-  afterEach(async () => {
-    // Left in place intentionally when cleanup fails; /private/tmp is ephemeral.
-  });
+afterEach(async () => {
+  // Left in place intentionally when cleanup fails; /private/tmp is ephemeral.
+});
 
-  it("creates a session markdown file", async () => {
+describe("createSessionLog", () => {
+  it("records each step as input, output, and result", async () => {
     await mkdir(workspace, { recursive: true });
     const workingDirectory = path.join(workspace, "current-project");
     await mkdir(workingDirectory, { recursive: true });
@@ -35,35 +35,53 @@ describe("createSessionLog", () => {
     });
     await log.writeResult("created app.js\n\nRun with `node app.js`.");
     await log.appendTrace({
-      agent: "Supervisor Agent",
+      agent: "Judge Agent",
       phase: "handoff",
       status: "completed",
-      summary: "Supervisor delegated builder output to Critic Agent.",
-      fromAgent: "Supervisor Agent",
-      toAgent: "Critic Agent",
+      summary: "Judge Agent returned output to Supervisor.",
+      fromAgent: "Judge Agent",
+      toAgent: "Supervisor Agent",
       input: `head-${"x".repeat(4_000)}-tail`,
-      output: "critic done\n```ts\nconst ok = true;\n```"
+      output: "critic done\n```ts\nconst ok = true;\n```",
+      metadata: { judgeDecision: "SATISFIED", judgeFields: { reason: "ok" } }
+    });
+    await log.appendTrace({
+      agent: "Runtime",
+      phase: "error",
+      status: "failed",
+      summary: "Runtime blocked Judge approval.",
+      input: "Judge the reviewed result"
     });
 
     const content = await readFile(log.path, "utf8");
     expect(content).toContain("# MASPL Session test-run");
     expect(content).toContain("ship it");
-    expect(content).toContain("Agent Session Registered");
-    expect(content).toContain("Result Artifact");
+    expect(content).toContain("## Result Artifact");
+    expect(content).toContain("## SDK Message");
     expect(content).toContain('"type": "result"');
-    expect(content).toContain("Supervisor Agent handoff");
-    expect(content).toContain("Supervisor Agent -> Critic Agent");
-    expect(content).toContain("- [");
-    expect(content).toContain("]-[Supervisor Agent]-[handoff]-[Supervisor Agent -> Critic Agent]");
-    expect(content).toMatch(/- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00\]-\[Supervisor Agent\]/);
-    expect(content).not.toMatch(/- \[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\]/);
-    expect(content).not.toMatch(/- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z\]/);
-    expect(content).toMatch(/- time: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00/);
-    expect(content).toContain(`head-${"x".repeat(4_000)}-tail`);
-    expect(content).not.toContain("[compressed: omitted");
-    expect(content).toContain("]-[Supervisor Agent]-[input]-[head-x");
-    expect(content).toContain("]-[Supervisor Agent]-[output]-[critic done");
-    expect(content).toContain("````");
+    expect(content).not.toContain("Agent Session Registered");
+
+    const [handoff, failure] = content.split("\n### ").slice(1);
+    expect(handoff).toMatch(/^1\. Judge Agent\n/);
+    expect(handoff).toContain("- result: completed");
+    expect(handoff).toContain("- summary: Judge Agent returned output to Supervisor.");
+    expect(handoff).toContain("- flow: Judge Agent -> Supervisor Agent");
+    expect(handoff).toMatch(/- time: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00/);
+    expect(handoff).toContain("**Input**");
+    expect(handoff).toContain("**Output**");
+    expect(handoff).toContain("**Result detail**");
+    expect(handoff).toContain(`head-${"x".repeat(4_000)}-tail`);
+    expect(handoff).not.toContain("[compressed: omitted");
+    expect(handoff).toContain("````");
+    expect(handoff).toContain('"judgeDecision": "SATISFIED"');
+    expect(handoff).not.toContain("]-[");
+
+    expect(failure).toMatch(/^2\. Runtime\n/);
+    expect(failure).toContain("- result: failed");
+    expect(failure).toContain("- summary: Runtime blocked Judge approval.");
+    expect(failure).toContain("Judge the reviewed result");
+    expect(failure).not.toContain("**Output**");
+    expect(failure).not.toContain("**Result detail**");
 
     const result = await readFile(log.resultPath, "utf8");
     const finalResult = await readFile(log.finalResultPath, "utf8");
@@ -87,6 +105,32 @@ describe("createSessionLog", () => {
     expect(agentSessions.agents.builder.source).toBe("generated");
     expect(agentSessions.agents.critic.sessionId).toBe(backendSession.sessionId);
     expect(agentSessions.agents.critic.source).toBe("backend");
+  });
+
+  it("compresses long input but prints the full output", async () => {
+    await mkdir(workspace, { recursive: true });
+    const log = await createSessionLog({ workspace, goal: "long values", runId: "long-values-test" });
+    const longText = `head-${"y".repeat(5_000)}-tail`;
+
+    await log.appendTrace({
+      agent: "Supervisor Agent",
+      phase: "input",
+      status: "started",
+      summary: "Runtime started the Supervisor loop.",
+      input: longText
+    });
+    await log.appendTrace({
+      agent: "Supervisor Agent",
+      phase: "output",
+      status: "completed",
+      summary: "Supervisor Agent completed the run.",
+      output: longText
+    });
+
+    const [input, output] = (await readFile(log.path, "utf8")).split("\n### ").slice(1);
+    expect(input).toContain("[compressed: omitted");
+    expect(output).toContain(longText);
+    expect(output).not.toContain("[compressed: omitted");
   });
 
   it("prints backend session ids once and suppresses generated placeholders", async () => {
@@ -125,13 +169,51 @@ describe("createSessionLog", () => {
     expect(sessionLines[0]).not.toContain("maspl-session-print-test-critic");
   });
 
-  it("suppresses noisy SDK lifecycle progress in realtime output", async () => {
+  it("skips SDK lifecycle events that carry neither input nor output", async () => {
     await mkdir(workspace, { recursive: true });
     const log = await createSessionLog({
       workspace,
       goal: "quiet progress",
       runId: "quiet-progress-test"
     });
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
+
+    try {
+      await log.appendTrace({
+        agent: "Builder Agent",
+        phase: "progress",
+        status: "started",
+        summary: "Codex thread started.",
+        metadata: { type: "thread.started", thread_id: "thread-1" }
+      });
+      await log.appendTrace({
+        agent: "Builder Agent",
+        phase: "progress",
+        status: "completed",
+        summary: "Codex item update: reasoning",
+        metadata: { id: "item_1", type: "reasoning" }
+      });
+      await log.appendTrace({
+        agent: "Claude SDK",
+        phase: "progress",
+        status: "running",
+        summary: "Claude system event: init",
+        metadata: { type: "system", subtype: "init" }
+      });
+      expect(consoleLog.mock.calls).toHaveLength(0);
+    } finally {
+      consoleLog.mockRestore();
+    }
+
+    const content = await readFile(log.path, "utf8");
+    expect(content).not.toContain("Codex thread started.");
+    expect(content).not.toContain("Codex item update: reasoning");
+    expect(content).not.toContain("Claude system event: init");
+  });
+
+  it("records a command once it completes instead of while it is in progress", async () => {
+    await mkdir(workspace, { recursive: true });
+    const log = await createSessionLog({ workspace, goal: "commands", runId: "command-test" });
     const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
     let lines: string[] = [];
 
@@ -140,14 +222,96 @@ describe("createSessionLog", () => {
         agent: "Builder Agent",
         phase: "progress",
         status: "running",
-        summary: "Codex turn started."
+        summary: "Command in_progress: ls",
+        input: "ls",
+        output: "",
+        metadata: { itemId: "item_1", exitCode: null }
       });
       await log.appendTrace({
-        agent: "Claude SDK",
+        agent: "Builder Agent",
+        phase: "progress",
+        status: "completed",
+        summary: "Command completed: ls",
+        input: "ls",
+        output: "app.js",
+        metadata: { itemId: "item_1", exitCode: 0 }
+      });
+      lines = consoleLog.mock.calls.flatMap((call) => String(call[0]).split("\n"));
+    } finally {
+      consoleLog.mockRestore();
+    }
+
+    const content = await readFile(log.path, "utf8");
+    expect(content.match(/\n### /g)).toHaveLength(1);
+    expect(content).toContain("### 1. Builder Agent");
+    expect(content).toContain("- result: completed");
+    expect(content).toContain("ls");
+    expect(content).toContain("app.js");
+    expect(content).toContain('"exitCode": 0');
+    expect(content).not.toContain("in_progress");
+    expect(lines).toEqual([
+      expect.stringContaining("]-[Builder Agent]-[input]-[ls]"),
+      expect.stringContaining("]-[Builder Agent]-[output]-[app.js]"),
+      expect.stringContaining("]-[Builder Agent]-[result]-[completed]")
+    ]);
+  });
+
+  it("does not repeat a long input inside the summary", async () => {
+    await mkdir(workspace, { recursive: true });
+    const log = await createSessionLog({ workspace, goal: "short summary", runId: "short-summary-test" });
+    const command = `python3 train.py --epochs ${"x".repeat(60)}`;
+
+    await log.appendTrace({
+      agent: "Builder Agent",
+      phase: "progress",
+      status: "failed",
+      summary: `Command failed: ${command}`,
+      input: command,
+      output: "boom"
+    });
+
+    const content = await readFile(log.path, "utf8");
+    expect(content).toContain("- summary: Command failed: …\n");
+    expect(content).toContain(`\n${command}\n`);
+    expect(content).toContain("boom");
+  });
+
+  it("keeps notices without input or output as result-only steps", async () => {
+    await mkdir(workspace, { recursive: true });
+    const log = await createSessionLog({ workspace, goal: "notices", runId: "notice-test" });
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    let lines: string[] = [];
+    const reminder = "Builder Agent has been running for 3 min (reminder every 20 ms from runtime.timeoutMs; the call is not stopped).";
+
+    try {
+      await log.appendTrace({
+        agent: "Builder Agent",
         phase: "progress",
         status: "running",
-        summary: "Claude system event: init"
+        summary: reminder
       });
+      lines = consoleLog.mock.calls.flatMap((call) => String(call[0]).split("\n"));
+    } finally {
+      consoleLog.mockRestore();
+    }
+
+    expect(lines).toEqual([expect.stringContaining(`]-[Builder Agent]-[result]-[${reminder}]`)]);
+    const content = await readFile(log.path, "utf8");
+    expect(content).toContain("- result: running");
+    expect(content).toContain(`- summary: ${reminder}`);
+  });
+
+  it("prints input, output, and result lines in realtime output", async () => {
+    await mkdir(workspace, { recursive: true });
+    const log = await createSessionLog({
+      workspace,
+      goal: "realtime lines",
+      runId: "realtime-lines-test"
+    });
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    let lines: string[] = [];
+
+    try {
       await log.appendTrace({
         agent: "Builder Agent",
         phase: "output",
@@ -155,20 +319,18 @@ describe("createSessionLog", () => {
         summary: "Builder produced output.",
         output: "done"
       });
-      lines = consoleLog.mock.calls.map((call) => String(call[0]));
+      lines = consoleLog.mock.calls.flatMap((call) => String(call[0]).split("\n"));
     } finally {
       consoleLog.mockRestore();
     }
 
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain("]-[Builder Agent]-[output]-[done]");
-
-    const content = await readFile(log.path, "utf8");
-    expect(content).toContain("Codex turn started.");
-    expect(content).toContain("Claude system event: init");
+    expect(lines).toEqual([
+      expect.stringMatching(/^\- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00\]-\[Builder Agent\]-\[output\]-\[done\]$/),
+      expect.stringMatching(/^\- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00\]-\[Builder Agent\]-\[result\]-\[completed\]$/)
+    ]);
   });
 
-  it("prints Runtime error summaries in realtime output", async () => {
+  it("prints failures as a failed result in realtime output", async () => {
     await mkdir(workspace, { recursive: true });
     const log = await createSessionLog({
       workspace,
@@ -186,17 +348,17 @@ describe("createSessionLog", () => {
         summary: "Runtime blocked Judge approval because Judge output did not satisfy the required protocol.",
         input: "Judge the reviewed result"
       });
-      lines = consoleLog.mock.calls.map((call) => String(call[0]));
+      lines = consoleLog.mock.calls.flatMap((call) => String(call[0]).split("\n"));
     } finally {
       consoleLog.mockRestore();
     }
 
     expect(lines).toEqual([
+      expect.stringContaining("]-[Runtime]-[input]-[Judge the reviewed result]"),
       expect.stringContaining(
-        "]-[Runtime]-[error]-[Runtime blocked Judge approval because Judge output did not satisfy the required protocol.]"
+        "]-[Runtime]-[result]-[failed: Runtime blocked Judge approval because Judge output did not satisfy the required protocol.]"
       )
     ]);
-    expect(lines[0]).toMatch(/^\- \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\+08:00\]/);
 
     const content = await readFile(log.path, "utf8");
     expect(content).toContain("Runtime blocked Judge approval");
@@ -222,7 +384,7 @@ describe("createSessionLog", () => {
         summary: "Runtime received short input.",
         input: shortInput
       });
-      lines = consoleLog.mock.calls.map((call) => String(call[0]));
+      lines = consoleLog.mock.calls.flatMap((call) => String(call[0]).split("\n"));
     } finally {
       consoleLog.mockRestore();
     }
@@ -231,6 +393,7 @@ describe("createSessionLog", () => {
     expect(inputLine).toContain(shortInput);
     expect(inputLine).not.toContain("[omitted");
   });
+
   it("prints handoff input and output in realtime without omission", async () => {
     await mkdir(workspace, { recursive: true });
     const log = await createSessionLog({
@@ -253,12 +416,13 @@ describe("createSessionLog", () => {
         input: longInput,
         output: longOutput
       });
-      lines = consoleLog.mock.calls.map((call) => String(call[0]));
+      lines = consoleLog.mock.calls.flatMap((call) => String(call[0]).split("\n"));
     } finally {
       consoleLog.mockRestore();
     }
-    expect(lines.some((line) => line.includes(`]-[Supervisor Agent]-[input]-[${longInput}]`))).toBe(true);
+    expect(lines.some((line) => line.includes(`]-[Supervisor Agent]-[input]-[Supervisor Agent -> Builder Agent ${longInput}]`))).toBe(true);
     expect(lines.some((line) => line.includes(`]-[Supervisor Agent]-[output]-[${longOutput}]`))).toBe(true);
+    expect(lines.some((line) => line.includes("]-[Supervisor Agent]-[result]-[completed]"))).toBe(true);
     expect(lines.some((line) => line.includes("[omitted"))).toBe(false);
   });
 });

@@ -51,23 +51,17 @@ MASPL 面向今天仍靠人工串联的优化循环：
 pnpm install          # 仓库只带 pnpm-lock.yaml；没有 pnpm 时用 npm install，但不要提交新的 lockfile
 pnpm run build        # 输出到 dist/
 
-node dist/cli.js init-roles   # 生成默认 agentroles.yaml
-
 node dist/cli.js run \
   --task-name fix-tests-demo \
   --goal "Fix the failing tests and explain what changed" \
   --roles agentroles.yaml
 ```
 
+仓库根目录的 `agentroles.yaml` 是默认角色配置（四个角色的 prompt、权限、工具范围、运行预算和 backend），在别的项目里使用时复制一份再按需修改。
+
 免构建运行：`npm run dev -- run --task-name ... --goal ... --roles agentroles.yaml`。
 
 ## CLI 参考
-
-### `maspl init-roles`
-
-| 参数 | 说明 |
-| --- | --- |
-| `-o, --output <path>` | 输出路径，默认 `agentroles.yaml` |
 
 ### `maspl run`
 
@@ -77,7 +71,7 @@ node dist/cli.js run \
 | `--goal <text>` | 用户目标 |
 | `-r, --roles <path>` | roles 文件，默认 `agentroles.yaml` |
 | `--max-turns <n>` | 覆盖 `runtime.maxTurns` |
-| `--timeout-ms <n>` | 覆盖运行超时（毫秒） |
+| `--timeout-ms <n>` | 覆盖长时运行提醒间隔（毫秒）：Agent 单次调用每运行满这么久就在日志里提醒一次，不会中断它 |
 | `--auto-pass-human` | 无人值守：人工节点自动按默认项作答，详见 [Human-in-the-Loop](#human-in-the-loop) |
 
 运行记录默认写到 `~/.maspl/project/<task_name>/`。
@@ -98,6 +92,7 @@ MASPL 只有两个配置入口：本地 Codex / Claude Code 环境，以及 `age
 - `runtime.allowedTools` 是硬 allowlist，只有 Claude backend 真正执行：角色工具先与 allowlist 取交集，再传给 Claude Agent SDK。Codex SDK 不接受工具名白名单，Codex 用 `sandboxMode` 限制能力。
 - `runtime.requireUpstreamOutput: true` 时，没有 Builder 产出会拒绝派发 Critic，没有 Builder/Critic 产出会拒绝派发 Judge，并把协议错误回填给 Supervisor，防止它凭空编造上游结果。默认 `false`，`examples/simple_chinese_emo` 已开启。
 - `runtime.autoPassHuman: true` 等价于 `--auto-pass-human`，命令行优先。
+- `runtime.timeoutMs`（默认 1800000，即 30 分钟）只是提醒间隔：Agent 单次调用每运行满这么久，Runtime 在实时输出和 `session.md` 里写一条提醒，调用照常继续。真正会中断 Agent 的只有 `maxTurns`：超出时 Runtime 把 `AGENT_INTERRUPTED` 作为该 Agent 的产出交回 Supervisor，不结束整次运行。中断不会结束 Agent 启动的后台进程。
 
 ### Codex 沙箱
 

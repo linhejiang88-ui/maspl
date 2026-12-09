@@ -1,3 +1,4 @@
+import type { AgentInterruptReason } from "../backend/errors.js";
 import type { AgentRoleName } from "../backend/types.js";
 import {
   dispatchProtocolInstruction,
@@ -247,6 +248,30 @@ ${message}
 
 Required handoff:
 Return control to Supervisor. Supervisor must ask the human to approve, deny, or modify the blocked action before retrying.`;
+}
+
+/**
+ * 构建 Agent 因轮数上限（maxTurns）被中断时，代替其产出写入历史的 AGENT_INTERRUPTED 块。
+ *
+ * 写明被中断的 Agent、触发的上限和任务，并提醒 Supervisor：该 Agent 的会话仍保留，
+ * 它启动的后台进程（例如训练）可能还在运行。下一步应派同一 Agent 检查并接着这些工作继续，
+ * 不要从头重启，也不要在它确认完成前派下一个 Agent；需要放宽上限时问 Human。
+ */
+export function buildAgentInterruptedOutput(
+  agentName: string,
+  task: string,
+  reason: AgentInterruptReason,
+  limit: number
+): string {
+  const limitText = reason === "max-turns" ? `reached the turn budget of ${limit} (maxTurns)` : reason;
+  return `AGENT_INTERRUPTED
+Agent: ${agentName}
+Reason: ${limitText}
+Task:
+${task}
+
+Required handoff:
+Return control to Supervisor. The agent's session is kept, and processes it started in the background (for example training) may still be running. Re-dispatch the same agent to check the state of that work and continue from it instead of starting it over, and do not dispatch the next agent until it reports the work finished. If the limit itself has to change, ask the human.`;
 }
 
 /**

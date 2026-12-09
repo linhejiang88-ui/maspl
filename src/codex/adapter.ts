@@ -1,4 +1,6 @@
 import { isRecord, toAgentName } from "../backend/agent-name.js";
+import { AgentInterruptedError } from "../backend/errors.js";
+import { startLongRunReminder } from "../backend/long-run-reminder.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
 import type { CodexSandboxMode } from "../types.js";
@@ -75,9 +77,8 @@ async function runCodexAgent(
   getThread: (params: CodexAgentRunParams) => Promise<CodexThread>
 ): Promise<string | undefined> {
   const abortController = new AbortController();
-  const timeoutMs = params.timeoutMs ?? params.roles.runtime.timeoutMs;
-  const timeout = setTimeout(() => abortController.abort(), timeoutMs);
   const agentName = toAgentName(params.agent);
+  const stopReminder = startLongRunReminder(params, agentName);
   const maxTurns = effectiveMaxTurns(params);
 
   try {
@@ -126,7 +127,7 @@ async function runCodexAgent(
             summary: `${agentName} reached the Codex turn budget.`,
             output: `Codex agent reached maxTurns (${maxTurns}).`
           });
-          throw new Error(`Codex agent reached maxTurns (${maxTurns}).`);
+          throw new AgentInterruptedError("max-turns", maxTurns, `Codex agent reached maxTurns (${maxTurns}).`);
         }
       }
     }
@@ -142,7 +143,7 @@ async function runCodexAgent(
     });
     throw normalizeCodexError(error);
   } finally {
-    clearTimeout(timeout);
+    stopReminder();
   }
 }
 
@@ -387,11 +388,10 @@ function isTurnStarted(event: unknown): boolean {
 }
 
 
+/**
+ * 把 Codex SDK 抛出的非 Error 值包装成 Error；运行时长不会触发中止，所以这里不处理超时。
+ */
 function normalizeCodexError(error: unknown): Error {
-  if (error instanceof Error && error.name === "AbortError") {
-    return new Error("Codex agent timed out.");
-  }
-
   if (error instanceof Error) {
     return error;
   }

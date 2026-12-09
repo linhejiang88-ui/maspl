@@ -12,8 +12,8 @@ data:
   min_per_class: 20               # 实测最小类 386 条，切分后 train 最少 231、抽验集最少 77；偏紧就往下调
   feedback_max_samples: 300       # 评审集 834 条，取 min(300, 条数) 作为 Critic 抽样上限
 classifier:
-  provider: offline_finetune      # 离线微调中文 BERT 类模型，推理不调 LLM
-  base_model: chinese-roberta-wwm-ext   # 经 ModelScope 获取；huggingface.co 在本环境不可达
+  provider: train_from_scratch      # 离线train中文 BERT 类模型，推理不调 LLM
+  base_model: bert-mini           # 
   python: python3                 # 解释器：命令名（从 PATH 解析）或绝对路径，按运行环境改；Builder/Critic 一律用这里的值
 
 # LLM 调用预算（写在提示词里，Supervisor 在派发消息里记账，代码不硬拦）
@@ -24,6 +24,7 @@ budget:
   max_calls_per_round: 20
 stop:
   target_macro_f1: 0.85              # 裁决的参照值：填了 Supervisor 会拿它衡量「还值不值得再跑」
+  min_label_pr: 0.70                # 逐 label 验收线：8 个标签的 precision 与 recall 都要不低于它
   max_rounds: 8   # 仅存的硬上限之一（防失控）；是否达标由 Supervisor 按 judge 裁决
   no_improve_rounds: 3               # 只是提示词里的参考，代码不再据此自动收手
 human:

@@ -3,12 +3,17 @@ import { mkdir, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
 
 type AgentTracePhase = "input" | "output" | "progress" | "handoff" | "error";
+type AgentTraceStatus = "started" | "running" | "completed" | "failed";
 
+/**
+ * 调用方上报的一条 trace。`input` / `output` 是这一步的内容；
+ * `status` / `summary` / `metadata` 描述执行结果；其余字段只说明这一步发生在哪。
+ */
 export type AgentTraceEntry = {
   agent: string;
   phase: AgentTracePhase;
   summary: string;
-  status?: "started" | "running" | "completed" | "failed";
+  status?: AgentTraceStatus;
   fromAgent?: string;
   toAgent?: string;
   input?: unknown;
@@ -44,6 +49,21 @@ export type SessionLog = {
   writeResult(body: string): Promise<void>;
 };
 
+/**
+ * 一条 trace 展示时的三部分：input、output、执行结果（状态、说明和细节）。
+ * `session.md` 和实时输出都由它渲染，区别只在 input 的截断长度。
+ */
+type TraceStep = {
+  agent: string;
+  status: AgentTraceStatus;
+  summary: string;
+  flow?: string;
+  fullInput: boolean;
+  input?: unknown;
+  output?: unknown;
+  detail?: unknown;
+};
+
 const maxInlineChars = 3_000;
 const minOmittedChars = 200;
 
@@ -71,8 +91,7 @@ export async function createSessionLog(params: {
 ${params.goal}
 
 ## Trace
-Agent flow is recorded in chronological order. Long input/output values are compressed with head and tail snippets.
-Handoff entries print the full dispatched context and returned output.
+Each step records its input, output, and result. Long input values are compressed with head and tail snippets; outputs and handoff inputs are printed in full.
 
 `,
     "utf8"
@@ -82,6 +101,8 @@ Handoff entries print the full dispatched context and returned output.
   let sequence = 0;
   const agentSessions = new Map<string, AgentSessionRecord>();
   const sessionOwners = new Map<string, string>();
+  // 各 agent 最近一次打印的「进行中」input，用于跳过完成事件里重复的那一份。
+  const printedInputs = new Map<string, string>();
 
   return {
     runId,
@@ -94,30 +115,50 @@ Handoff entries print the full dispatched context and returned output.
       const content = stringifyForLog(value);
       await appendFile(
         logPath,
-        `\n## ${kind}\n${fencedBlock(content, "json")}\n`,
+        `\n## ${kind}\n${fencedBlock(content, false, "json")}\n`,
         "utf8"
       );
       if (options?.realtime) {
-        printRealtime(formatBracketLine(new Date(), "Runtime", "event", kind));
+        printRealtime(formatRealtimeLine(new Date(), "Runtime", "event", kind));
       }
     },
     appendTrace: async (entry) => {
-      sequence += 1;
-      const traceLines = formatBracketLines(entry);
-      await appendFile(logPath, formatTraceEntry(sequence, entry, traceLines), "utf8");
-      if (shouldPrintTraceRealtime(entry, traceLines)) {
-        printRealtime(traceLines.join("\n"));
+      if (isLifecycleEvent(entry)) {
+        return;
       }
+
+      const time = new Date();
+      const step = toTraceStep(entry);
+      const inProgress = isInProgress(entry);
+      const input = step.input === undefined ? undefined : inlineText(step.input);
+      // 进行中的 input 已经实时打印过；完成时 SDK 事件会把它再带一遍，这次不再重复。
+      const inputAlreadyPrinted =
+        !inProgress &&
+        input !== undefined &&
+        printedInputs.get(entry.agent) === input;
+      if (inProgress && input !== undefined) {
+        printedInputs.set(entry.agent, input);
+      } else if (input !== undefined) {
+        printedInputs.delete(entry.agent);
+      }
+      printRealtime(
+        formatRealtimeLines(step, time, inputAlreadyPrinted).join("\n")
+      );
+
+      if (inProgress) {
+        return;
+      }
+
+      sequence += 1;
+      await appendFile(logPath, formatStep(sequence, step), "utf8");
     },
     registerAgentSession: async ({ agent, backend, sessionId }) => {
-      const existing = agentSessions.get(agent);
-      const previous = existing
-        ? {
-            sessionId: existing.sessionId,
-            backend: existing.backend,
-            source: existing.source
-          }
-        : undefined;
+      const previous = agentSessions.get(agent);
+      const before = previous && {
+        sessionId: previous.sessionId,
+        backend: previous.backend,
+        source: previous.source
+      };
       const record = registerAgentSession({
         runId,
         agentSessions,
@@ -126,22 +167,16 @@ Handoff entries print the full dispatched context and returned output.
         backend,
         sessionId
       });
-      const changed =
-        !previous ||
-        previous.sessionId !== record.sessionId ||
-        previous.backend !== record.backend ||
-        previous.source !== record.source;
       await writeFile(agentSessionsPath, formatAgentSessions(runId, agentSessions), "utf8");
-      if (changed) {
-        await appendFile(
-          logPath,
-          `\n## Agent Session Registered\n${fencedBlock(record, "json")}\n`,
-          "utf8"
-        );
-      }
+      // backend 会在每条消息里重复上报同一个 session id，只在归属变化时提示一次。
+      const changed =
+        !before ||
+        before.sessionId !== record.sessionId ||
+        before.backend !== record.backend ||
+        before.source !== record.source;
       if (changed && record.source === "backend") {
         printRealtime(
-          formatBracketLine(new Date(), toAgentDisplayName(agent), "session", record.sessionId)
+          formatRealtimeLine(new Date(), toAgentDisplayName(agent), "session", record.sessionId)
         );
       }
       return record;
@@ -160,9 +195,137 @@ Handoff entries print the full dispatched context and returned output.
         await writeFile(finalResultPath, content, "utf8");
       }
       await appendFile(logPath, `\n## Result Artifact\n${finalResultPath}\n\nInternal copy: ${resultPath}\n`, "utf8");
-      printRealtime(formatBracketLine(new Date(), "Runtime", "result", finalResultPath));
+      printRealtime(formatRealtimeLine(new Date(), "Runtime", "result", finalResultPath));
     }
   };
+}
+
+// SDK 的生命周期事件（thread/turn 开始与结束、推理片段、系统事件）只带原始事件 metadata，
+// 既没有 input 也没有 output：不算一步有效执行，实时输出和 session.md 都不记录。
+function isLifecycleEvent(entry: AgentTraceEntry): boolean {
+  return (
+    entry.phase === "progress" &&
+    !isFailure(entry) &&
+    !hasValue(entry.input) &&
+    !hasValue(entry.output) &&
+    entry.metadata !== undefined
+  );
+}
+
+// 进行中的命令或工具已经有 input、还没有 output：等它完成后由带 output 的那条记录，这里只打实时输出。
+function isInProgress(entry: AgentTraceEntry): boolean {
+  return (
+    entry.phase === "progress" &&
+    entry.status === "running" &&
+    hasValue(entry.input) &&
+    !hasValue(entry.output)
+  );
+}
+
+function isFailure(entry: AgentTraceEntry): boolean {
+  return entry.status === "failed" || entry.phase === "error";
+}
+
+function hasValue(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  return typeof value !== "string" || value.trim().length > 0;
+}
+
+function toTraceStep(entry: AgentTraceEntry): TraceStep {
+  const flow =
+    entry.fromAgent || entry.toAgent
+      ? `${entry.fromAgent ?? "unknown"} -> ${entry.toAgent ?? "unknown"}`
+      : undefined;
+  const input = hasValue(entry.input) ? entry.input : undefined;
+  return {
+    agent: entry.agent,
+    status: entry.status ?? (entry.phase === "error" ? "failed" : "completed"),
+    summary: withoutRepeatedInput(inlineText(entry.summary), input),
+    flow,
+    fullInput: entry.phase === "handoff" && flow !== undefined,
+    input,
+    output: hasValue(entry.output) ? entry.output : undefined,
+    detail: entry.metadata
+  };
+}
+
+// 调用方的 summary 常把 input 原样拼在里面（如整条命令），而 Input 块已经完整记录了它，
+// 摘要里只留一个省略号，避免同一段内容在同一行里出现两遍。
+function withoutRepeatedInput(summary: string, input: unknown): string {
+  if (typeof input !== "string") {
+    return summary;
+  }
+
+  const repeated = inlineText(input);
+  if (repeated.length < 40) {
+    return summary;
+  }
+
+  return summary.replace(repeated, "…").trim();
+}
+
+function formatStep(sequence: number, step: TraceStep): string {
+  const lines = [
+    `\n### ${sequence}. ${step.agent}`,
+    "",
+    `- time: ${formatDisplayTimestamp(new Date())}`,
+    `- result: ${step.status}`,
+    `- summary: ${step.summary}`
+  ];
+
+  if (step.flow) {
+    lines.push(`- flow: ${step.flow}`);
+  }
+
+  if (step.input !== undefined) {
+    lines.push("", "**Input**", "", fencedBlock(step.input, step.fullInput));
+  }
+
+  if (step.output !== undefined) {
+    lines.push("", "**Output**", "", fencedBlock(step.output, true));
+  }
+
+  if (step.detail !== undefined) {
+    lines.push("", "**Result detail**", "", fencedBlock(step.detail));
+  }
+
+  lines.push("");
+  return `${lines.join("\n")}\n`;
+}
+
+// 实时输出每条 trace 最多三行：input、output、执行结果。
+function formatRealtimeLines(
+  step: TraceStep,
+  time: Date,
+  skipInput = false
+): string[] {
+  const lines: string[] = [];
+  const direction = step.flow ? `${step.flow} ` : "";
+
+  if (step.input !== undefined && !skipInput) {
+    const input = step.fullInput ? inlineText(step.input) : previewText(step.input);
+    lines.push(formatRealtimeLine(time, step.agent, "input", `${direction}${input}`));
+  }
+
+  if (step.output !== undefined) {
+    lines.push(formatRealtimeLine(time, step.agent, "output", inlineText(step.output)));
+  }
+
+  if (step.status === "failed") {
+    lines.push(formatRealtimeLine(time, step.agent, "result", `failed: ${step.summary}`));
+  } else if (step.status === "completed") {
+    lines.push(formatRealtimeLine(time, step.agent, "result", "completed"));
+  } else if (lines.length === 0) {
+    lines.push(formatRealtimeLine(time, step.agent, "result", step.summary));
+  }
+
+  return lines;
+}
+
+function formatRealtimeLine(time: Date, agent: string, type: string, message: string): string {
+  return `- [${formatDisplayTimestamp(time)}]-[${agent}]-[${type}]-[${inlineText(message)}]`;
 }
 
 function registerAgentSession(params: {
@@ -279,127 +442,7 @@ Use the files, paths, and commands described in "Output And Usage" above. The fi
 `;
 }
 
-function formatTraceEntry(sequence: number, entry: AgentTraceEntry, traceLines: string[]): string {
-  const isHandoffFlow = entry.phase === "handoff" && Boolean(entry.fromAgent || entry.toAgent);
-  const lines = [
-    `\n### ${sequence}. ${entry.agent} ${entry.phase}${entry.status ? ` (${entry.status})` : ""}`,
-    "",
-    ...traceLines,
-    "",
-    `- time: ${formatDisplayTimestamp(new Date())}`,
-    `- summary: ${entry.summary}`
-  ];
-
-  if (entry.fromAgent || entry.toAgent) {
-    lines.push(`- flow: ${entry.fromAgent ?? "unknown"} -> ${entry.toAgent ?? "unknown"}`);
-  }
-
-  if (entry.input !== undefined) {
-    lines.push("", "**Input**", "", fencedBlock(entry.input, "", isHandoffFlow));
-  }
-
-  if (entry.output !== undefined) {
-    lines.push("", "**Output**", "", fencedBlock(entry.output, "", isHandoffFlow));
-  }
-
-  if (entry.metadata !== undefined) {
-    lines.push("", "**Metadata**", "", fencedBlock(entry.metadata));
-  }
-
-  lines.push("");
-  return `${lines.join("\n")}\n`;
-}
-
-function formatBracketLines(entry: AgentTraceEntry): string[] {
-  const time = new Date();
-  const lines: string[] = [];
-
-  if (entry.phase === "handoff" && (entry.fromAgent || entry.toAgent)) {
-    const handoffLines = [
-      formatBracketLine(time, entry.agent, "handoff", `${entry.fromAgent ?? "unknown"} -> ${entry.toAgent ?? "unknown"}`)
-    ];
-    if (entry.input !== undefined) {
-      handoffLines.push(formatBracketLine(time, entry.agent, "input", fullInlineValue(entry.input)));
-    }
-    if (entry.output !== undefined) {
-      handoffLines.push(formatBracketLine(time, entry.agent, "output", fullInlineValue(entry.output)));
-    }
-    return handoffLines;
-  }
-
-  if (entry.status === "started") {
-    lines.push(formatBracketLine(time, entry.agent, entry.phase, "start run"));
-  }
-
-  if (entry.input !== undefined) {
-    lines.push(formatBracketLine(time, entry.agent, "input", previewValue(entry.input)));
-  }
-
-  if (entry.status === "running") {
-    lines.push(formatBracketLine(time, entry.agent, entry.phase, "running"));
-  }
-
-  if (entry.fromAgent || entry.toAgent) {
-    lines.push(
-      formatBracketLine(time, entry.agent, "handoff", `${entry.fromAgent ?? "unknown"} -> ${entry.toAgent ?? "unknown"}`)
-    );
-  }
-
-  if (entry.output !== undefined) {
-    lines.push(formatBracketLine(time, entry.agent, "output", previewValue(entry.output)));
-  }
-
-  if (entry.status === "completed") {
-    lines.push(formatBracketLine(time, entry.agent, entry.phase, "end"));
-  }
-
-  if (entry.status === "failed" || entry.phase === "error") {
-    lines.push(formatBracketLine(time, entry.agent, "error", entry.summary));
-  }
-
-  if (lines.length === 0) {
-    lines.push(formatBracketLine(time, entry.agent, entry.phase, entry.summary));
-  }
-
-  return lines;
-}
-
-function shouldPrintTraceRealtime(entry: AgentTraceEntry, traceLines: string[]): boolean {
-  if (traceLines.length === 0) {
-    return false;
-  }
-
-  if (entry.phase === "error" || entry.status === "failed") {
-    return true;
-  }
-
-  if (entry.agent.endsWith("SDK") && entry.phase === "progress") {
-    return false;
-  }
-
-  if (entry.phase === "progress" && isNoisyLifecycleSummary(entry.summary)) {
-    return false;
-  }
-
-  return true;
-}
-
-function isNoisyLifecycleSummary(summary: string): boolean {
-  return /^(Codex thread started\.|Codex turn started\.|Codex turn completed\.|Claude system event:|Claude message:|Codex emitted |Codex item update:)/.test(
-    summary
-  );
-}
-
-function formatBracketLine(time: Date, agent: string, type: string, message: string): string {
-  return `- [${formatDisplayTimestamp(time)}]-[${agent}]-[${type}]-[${sanitizeInline(message)}]`;
-}
-
-function formatDisplayTimestamp(date: Date): string {
-  const shanghaiTime = new Date(date.getTime() + 8 * 60 * 60 * 1000);
-  return `${shanghaiTime.toISOString().replace("T", " ").slice(0, 19)}+08:00`;
-}
-
-function fencedBlock(value: unknown, language = "", full = false): string {
+function fencedBlock(value: unknown, full = false, language = ""): string {
   const content = stringifyForLog(value, full);
   const fence = chooseFence(content);
   return `${fence}${language}\n${content}\n${fence}`;
@@ -427,8 +470,20 @@ function chooseFence(content: string): string {
   return "`".repeat(maxFenceLength + 1);
 }
 
-function sanitizeInline(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
+function inlineText(value: unknown): string {
+  const text = typeof value === "string" ? value : safeJsonStringify(value);
+  return (text ?? String(value)).replace(/\s+/g, " ").trim();
+}
+
+// 实时输出的 input 只留预览；handoff 的 input 是下发的任务，保留全文。
+function previewText(value: unknown): string {
+  const text = inlineText(value);
+  const previewChars = 100;
+  if (text.length <= previewChars + minOmittedChars) {
+    return text;
+  }
+
+  return `${text.slice(0, 50)}...[omitted ${text.length - previewChars} chars]...${text.slice(-50)}`;
 }
 
 function toAgentDisplayName(agent: string): string {
@@ -446,21 +501,6 @@ function toAgentDisplayName(agent: string): string {
   }
 }
 
-// Handoff inputs and outputs are the agent-to-agent payloads, so the realtime
-// line keeps the whole text. Only whitespace is collapsed to keep one line.
-function fullInlineValue(value: unknown): string {
-  return sanitizeInline(typeof value === "string" ? value : safeJsonStringify(value));
-}
-function previewValue(value: unknown): string {
-  const text = sanitizeInline(typeof value === "string" ? value : safeJsonStringify(value));
-  const previewChars = 100;
-  if (text.length <= previewChars + minOmittedChars) {
-    return text;
-  }
-
-  return `${text.slice(0, 50)}...[omitted ${text.length - previewChars} chars]...${text.slice(-50)}`;
-}
-
 function printRealtime(message: string): void {
   console.log(message.startsWith("- ") ? message : `- ${message}`);
 }
@@ -474,6 +514,11 @@ function compressText(text: string, maxChars = maxInlineChars): string {
   const headChars = Math.floor(maxChars * 0.65);
   const tailChars = maxChars - headChars;
   return `${text.slice(0, headChars)}${marker}${text.slice(-tailChars)}`;
+}
+
+function formatDisplayTimestamp(date: Date): string {
+  const shanghaiTime = new Date(date.getTime() + 8 * 60 * 60 * 1000);
+  return `${shanghaiTime.toISOString().replace("T", " ").slice(0, 19)}+08:00`;
 }
 
 function createRunId(date = new Date()): string {

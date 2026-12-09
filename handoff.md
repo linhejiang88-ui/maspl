@@ -188,6 +188,8 @@ Follow your role prompt and return your result to Supervisor.
 
 被拦截的派发写 `Runtime` 的 `error` trace，不产生 handoff 记录。
 
+`session.md` 里每个被记录的步骤只有三部分：`Input`、`Output` 和执行结果（`result` 状态行、`summary`，有 `metadata` 时再附 `Result detail` 块）。实时输出同理，每条 trace 最多打印 `[input]`、`[output]`、`[result]` 三行。SDK 的生命周期事件（thread/turn 开始与结束、推理片段、系统事件）没有 input 也没有 output，不会被记录；进行中的命令只在完成后记录一次。
+
 ## 6. 已知特点
 
 这些来自当前实现，改动前需要知道：

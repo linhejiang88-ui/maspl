@@ -2,7 +2,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentBackend, AgentRunParams } from "../src/backend/types.js";
-import { defaultRolesYaml } from "../src/config/default-roles.js";
+import { defaultRolesYaml } from "./helpers/default-roles.js";
 import { parseRolesConfig } from "../src/config/roles.js";
 import { createSessionLog } from "../src/logging/session-log.js";
 import { runOrchestration } from "../src/orchestration/loop.js";

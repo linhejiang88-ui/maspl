@@ -1,4 +1,5 @@
 import { toAgentName } from "../backend/agent-name.js";
+import { AgentInterruptedError } from "../backend/errors.js";
 import type { AgentBackend, AgentRoleName, AgentRunParams } from "../backend/types.js";
 import type { RolesConfig } from "../types.js";
 import {
@@ -16,6 +17,7 @@ import {
   type JudgeValidation
 } from "./protocols.js";
 import {
+  buildAgentInterruptedOutput,
   buildAgentTask,
   buildDispatchRetryTask,
   buildDispatchTask,
@@ -117,12 +119,10 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
         )
       );
     } catch (error) {
-      if (!isPermissionBlockedError(error)) {
-        throw error;
-      }
-      output = buildPermissionBlockedOutput(targetName, dispatch.task, error);
+      const recovered = recoverAgentFailure(targetName, dispatch.task, error);
+      output = recovered.output;
       handoffStatus = "failed";
-      handoffSummary = `${targetName} was blocked by permissions and returned control to Supervisor.`;
+      handoffSummary = recovered.summary;
     }
 
     outputs.push({
@@ -280,10 +280,7 @@ async function settleJudgeDecision(
       buildRunParams(params, "judge", retryTask, judgeJsonSchema)
     );
   } catch (error) {
-    if (!isPermissionBlockedError(error)) {
-      throw error;
-    }
-    retryOutput = buildPermissionBlockedOutput(toAgentName("judge"), retryTask, error);
+    retryOutput = recoverAgentFailure(toAgentName("judge"), retryTask, error).output;
   }
 
   outputs.push({
@@ -467,6 +464,27 @@ function formatJudgeValidationFailure(validation: JudgeValidation): string {
     parts.push(`Invalid fields: ${validation.invalid.join("; ")}.`);
   }
   return parts.join(" ");
+}
+
+/**
+ * 把可恢复的 backend 错误转换成写入历史的产出，让控制权回到 Supervisor；不可恢复的错误原样抛出，结束运行。
+ *
+ * 可恢复的有两类：超时或轮数上限导致的中断（AGENT_INTERRUPTED），以及权限、沙箱阻塞（PERMISSION_BLOCKED）。
+ */
+function recoverAgentFailure(agentName: string, task: string, error: unknown): { output: string; summary: string } {
+  if (error instanceof AgentInterruptedError) {
+    return {
+      output: buildAgentInterruptedOutput(agentName, task, error.reason, error.limit),
+      summary: `${agentName} was interrupted (${error.reason}) and returned control to Supervisor.`
+    };
+  }
+  if (isPermissionBlockedError(error)) {
+    return {
+      output: buildPermissionBlockedOutput(agentName, task, error),
+      summary: `${agentName} was blocked by permissions and returned control to Supervisor.`
+    };
+  }
+  throw error;
 }
 
 /**

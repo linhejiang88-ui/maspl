@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { defaultRolesYaml } from "../src/config/default-roles.js";
+import { defaultRolesYaml } from "./helpers/default-roles.js";
 import { parseRolesConfig } from "../src/config/roles.js";
 
 describe("parseRolesConfig", () => {
@@ -47,8 +47,7 @@ describe("parseRolesConfig", () => {
 
   it("ships role prompts without planning-mode instructions", async () => {
     const sources = [
-      ["defaultRolesYaml", defaultRolesYaml],
-      ["agentroles.yaml", await readFile(path.resolve("agentroles.yaml"), "utf8")],
+      ["agentroles.yaml", defaultRolesYaml],
       ["examples/item_tagging/agentroles.yaml", await readFile(path.resolve("examples/item_tagging/agentroles.yaml"), "utf8")]
     ] as const;
 

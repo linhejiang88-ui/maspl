@@ -1,12 +1,13 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { AgentInterruptedError } from "../src/backend/errors.js";
 import type { AgentRunParams } from "../src/backend/types.js";
 import { createClaudeBackend } from "../src/claude/adapter.js";
 import type { ClaudeSdkModule } from "../src/claude/sdk-loader.js";
 import { createCodexBackend } from "../src/codex/adapter.js";
 import type { CodexSdkModule } from "../src/codex/sdk-loader.js";
-import { defaultRolesYaml } from "../src/config/default-roles.js";
+import { defaultRolesYaml } from "./helpers/default-roles.js";
 import { parseRolesConfig } from "../src/config/roles.js";
 import { createSessionLog } from "../src/logging/session-log.js";
 
@@ -287,7 +288,68 @@ describe("backend agent sessions", () => {
     }
   });
 
-    it("runs Codex agents from the provided working directory", async () => {
+  it("only logs a reminder when a Codex call runs past timeoutMs", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-long-run-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+
+    let aborted = false;
+    const sdk: CodexSdkModule = {
+      Codex: class {
+        startThread() {
+          return {
+            id: "long-run-thread",
+            async runStreamed(_input: string, options?: { signal?: AbortSignal }) {
+              options?.signal?.addEventListener("abort", () => {
+                aborted = true;
+              });
+              await new Promise((resolve) => setTimeout(resolve, 80));
+              return {
+                events: asyncIterable([
+                  { type: "item.completed", item: { id: "msg", type: "agent_message", text: "training done" } }
+                ])
+              };
+            }
+          };
+        }
+      }
+    };
+
+    const backend = createCodexBackend(sdk);
+    const params = await createParams(workspace);
+    const output = await backend.runAgent({ ...params, agent: "builder", task: "train", timeoutMs: 20 });
+
+    expect(output).toBe("training done");
+    expect(aborted).toBe(false);
+    const content = await readFile(params.log.path, "utf8");
+    expect(content).toMatch(/Builder Agent has been running for \d+ min \(reminder every 20 ms from runtime\.timeoutMs; the call is not stopped\)\./);
+  });
+
+  it("turns a Codex turn-budget overrun into an AgentInterruptedError", async () => {
+    const workspace = path.join("/private/tmp", `maspl-codex-max-turns-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+
+    const sdk: CodexSdkModule = {
+      Codex: class {
+        startThread() {
+          return {
+            id: "max-turns-thread",
+            async runStreamed() {
+              return { events: asyncIterable([{ type: "turn.started" }, { type: "turn.started" }]) };
+            }
+          };
+        }
+      }
+    };
+
+    const backend = createCodexBackend(sdk);
+    const params = await createParams(workspace);
+    const run = backend.runAgent({ ...params, agent: "builder", task: "train", maxTurns: 1 });
+
+    await expect(run).rejects.toBeInstanceOf(AgentInterruptedError);
+    await expect(run).rejects.toMatchObject({ reason: "max-turns", limit: 1 });
+  });
+
+  it("runs Codex agents from the provided working directory", async () => {
     const workspace = path.join("/private/tmp", `maspl-codex-working-dir-${process.pid}`);
     const workingDirectory = path.join(workspace, "project");
     await mkdir(workingDirectory, { recursive: true });
@@ -678,7 +740,7 @@ describe("backend agent sessions", () => {
 
     const content = await readFile(params.log.path, "utf8");
     expect(content.match(/\*\*Output\*\*/g)).toHaveLength(1);
-    expect(content.match(/\]-\[Critic Agent\]-\[output\]-\[PROBLEM_FRAMING: critic result\]/g)).toHaveLength(1);
+    expect(content.match(/PROBLEM_FRAMING: critic result/g)).toHaveLength(1);
     expect(content).toContain("Claude result received.");
     expect(content).not.toContain('"result": "PROBLEM_FRAMING: critic result"');
   });

@@ -1,8 +1,9 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { AgentInterruptedError } from "../src/backend/errors.js";
 import type { AgentBackend, AgentRunParams } from "../src/backend/types.js";
-import { defaultRolesYaml } from "../src/config/default-roles.js";
+import { defaultRolesYaml } from "./helpers/default-roles.js";
 import { parseRolesConfig } from "../src/config/roles.js";
 import { createSessionLog } from "../src/logging/session-log.js";
 import { runOrchestration } from "../src/orchestration/loop.js";
@@ -367,6 +368,68 @@ describe("runOrchestration", () => {
     const content = await readFile(log.path, "utf8");
     expect(content).toContain("PERMISSION_BLOCKED");
     expect(content).not.toContain("Runtime blocked finalization");
+  });
+
+  it("returns control to the Supervisor when an agent hits its turn budget", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-max-turns-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-max-turns-test" });
+    const supervisorTasks: string[] = [];
+    let builderCalls = 0;
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        if (params.agent === "builder") {
+          builderCalls += 1;
+          if (builderCalls === 1) {
+            throw new AgentInterruptedError("max-turns", 45, "Codex agent reached maxTurns (45).");
+          }
+          return "Training finished; model written to code/v1/model.";
+        }
+        supervisorTasks.push(params.task);
+        if (supervisorTasks.length === 1) {
+          return "NEXT_AGENT: builder\nTASK:\nTrain v1.";
+        }
+        if (supervisorTasks.length === 2) {
+          return "NEXT_AGENT: builder\nTASK:\nCheck the running training and continue from it.";
+        }
+        return "NEXT_AGENT: done\nTASK:\nFinished after the interruption.";
+      }
+    };
+
+    const result = await runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" });
+
+    expect(result).toBe("Finished after the interruption.");
+    expect(builderCalls).toBe(2);
+    expect(supervisorTasks[1]).toContain("AGENT_INTERRUPTED");
+    expect(supervisorTasks[1]).toContain("reached the turn budget of 45 (maxTurns)");
+    expect(supervisorTasks[1]).toContain("may still be running");
+
+    const content = await readFile(log.path, "utf8");
+    expect(content).toContain("Builder Agent was interrupted (max-turns) and returned control to Supervisor.");
+  });
+
+  it("still ends the run on an unrecoverable backend error", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-fatal-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-fatal-test" });
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        if (params.agent === "builder") {
+          throw new Error("backend crashed");
+        }
+        return "NEXT_AGENT: builder\nTASK:\nTrain v1.";
+      }
+    };
+
+    await expect(
+      runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" })
+    ).rejects.toThrow("backend crashed");
   });
 
   it("forwards the Supervisor human question to askHuman unchanged", async () => {
