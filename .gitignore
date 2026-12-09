@@ -25,8 +25,9 @@ __pycache__/
 .maspl/
 /result.md
 
-# Example deliverables: model weights stay out of git, regenerate with train.py
-examples/**/code/v*/model/
+# Example deliverables: code/ is produced by running the example; keep it out of git,
+# regenerate with train.py
+examples/**/code/
 *.safetensors
 
 # Logs
