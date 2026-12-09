@@ -130,6 +130,7 @@ Agents run in the directory where you start `maspl run`. MASPL writes run state 
 <workspace>/.maspl/runs/<run-id>/session.md
 <workspace>/.maspl/runs/<run-id>/agent-sessions.json
 <workspace>/.maspl/runs/<run-id>/result.md
+<workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md
 ```
 
 The model's final conclusion document is also written to the MASPL artifact workspace root:
@@ -142,10 +143,13 @@ The model's final conclusion document is also written to the MASPL artifact work
 
 `agent-sessions.json` records the per-agent backend session ids for the run. Different agents cannot share the same session id.
 
+`outputs/` keeps the full text of every history entry: the index matches the history index, the slug is derived from the role name (`Builder Agent` → `builder`), the header records `kind` and `status`, and the output is never truncated. Manifest-mode index lines point straight at these files.
+
 ## Notes
 
 - `runtime.allowedTools` is a hard allowlist, but only the Claude backend enforces it: role tools are intersected with the allowlist before being handed to the Claude Agent SDK. The Codex SDK takes no tool allowlist, so the Codex backend constrains capability through `sandboxMode` (see above).
-- With `runtime.requireUpstreamOutput: true` the Runtime rejects a Critic dispatch while no Builder output exists and a Judge dispatch while neither Builder nor Critic output exists, and feeds the protocol error back to the Supervisor so it cannot review invented upstream results. It defaults to `false` and is enabled in `examples/simple_chinese_emo`.
+- With `runtime.requireUpstreamOutput: true` the Runtime rejects a Critic dispatch while no completed Builder output exists and a Judge dispatch while neither Builder nor Critic output has completed, and feeds the protocol error back to the Supervisor so it cannot review invented upstream results. A blocked or interrupted output does not count as upstream. It defaults to `false` and is enabled in `examples/simple_chinese_emo`.
+- `runtime.contextMode` (default `full`) decides how history enters the prompt: `full` appends every output in full; `manifest` expands only the most recent `runtime.manifestRecentK` (default 3) entries plus any entry still open (blocked or interrupted with no later success from the same agent), and turns the rest into one index line each with index, role, kind, status, a one-line summary, and the absolute path of the output file. In manifest mode agents must read those files; the Claude backend adds the output directory to `additionalDirectories` without widening `permissionMode`. Long runs use far fewer prompt characters at the cost of one file read.
 - Builder is the only role intended to modify the workspace.
 - Human-in-the-Loop uses `nextAgent: "human"`; no backend-specific human MCP tool is required. The Runtime never injects execution-approval questions: the human channel opens only for a Supervisor `human` dispatch or after two invalid Judge verdicts.
 - `runtime.timeoutMs` (default 1800000, 30 minutes) is only a reminder interval: each time a single agent call has run that long, the Runtime writes a reminder to the realtime output and `session.md`, and the call keeps going. Only `maxTurns` stops an agent: when it is exceeded, the Runtime hands `AGENT_INTERRUPTED` back to the Supervisor as that agent's output instead of ending the run. An interruption does not stop background processes the agent started.

@@ -1,5 +1,5 @@
 import { toAgentName } from "../backend/agent-name.js";
-import { AgentInterruptedError } from "../backend/errors.js";
+import { AgentInterruptedError, PermissionBlockedError } from "../backend/errors.js";
 import type { AgentBackend, AgentRoleName, AgentRunParams } from "../backend/types.js";
 import type { RolesConfig } from "../types.js";
 import {
@@ -32,6 +32,8 @@ import {
 import {
   effectiveWorkingDirectory,
   type AgentOutput,
+  type AgentOutputKind,
+  type AgentOutputStatus,
   type JudgeDecisionRecord,
   type RunOrchestrationParams
 } from "./types.js";
@@ -62,9 +64,10 @@ type JudgeCheckResult = {
 export async function runOrchestration(params: RunOrchestrationParams): Promise<string | undefined> {
   const outputs: AgentOutput[] = [];
   const maxTurns = params.maxTurns ?? params.roles.runtime.maxTurns;
+  const contextMode = params.roles.runtime.contextMode;
   let latestJudgeDecision: JudgeDecisionRecord | undefined;
 
-  await params.log.appendTrace({ agent: "Supervisor Agent", phase: "input", status: "started", summary: "Runtime started backend-agnostic Supervisor loop.", input: { goal: params.goal, workspace: params.workspace, workingDirectory: effectiveWorkingDirectory(params), backends: formatAgentBackendMap(params) } });
+  await params.log.appendTrace({ agent: "Supervisor Agent", phase: "input", status: "started", summary: "Runtime started backend-agnostic Supervisor loop.", input: { goal: params.goal, workspace: params.workspace, workingDirectory: effectiveWorkingDirectory(params), backends: formatAgentBackendMap(params), contextMode, ...(contextMode === "manifest" ? { outputsDir: params.log.outputsDir } : {}) } });
 
   const ignoredSchemaRoles = ignoredRoleOutputSchemas(params.roles);
   if (ignoredSchemaRoles.length > 0) {
@@ -83,10 +86,12 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
 
     if (dispatch.nextAgent === "human") {
       const answer = await params.askHuman(dispatch.task);
-      outputs.push({
+      await recordOutput(params, outputs, {
         agent: "Human",
         task: dispatch.task,
-        output: answer
+        output: answer,
+        kind: "human_answer",
+        status: "completed"
       });
       continue;
     }
@@ -94,10 +99,12 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
     const missingUpstream = validateDispatchPrerequisites(params, dispatch, outputs);
     if (missingUpstream) {
       await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: missingUpstream, input: dispatch.task });
-      outputs.push({
+      await recordOutput(params, outputs, {
         agent: "Runtime",
         task: dispatch.task,
-        output: missingUpstream
+        output: missingUpstream,
+        kind: "runtime_block",
+        status: "failed"
       });
       continue;
     }
@@ -106,7 +113,8 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
     await params.log.appendTrace({ agent: "Supervisor Agent", phase: "handoff", status: "started", summary: `Supervisor selected ${targetName}.`, fromAgent: "Supervisor Agent", toAgent: targetName, input: dispatch.task });
 
     let output: string | undefined;
-    let handoffStatus: "completed" | "failed" = "completed";
+    let kind: AgentOutputKind = "agent_output";
+    let status: AgentOutputStatus = "completed";
     let handoffSummary = `${targetName} returned output to Supervisor.`;
     const backend = getAgentBackend(params, dispatch.nextAgent);
     try {
@@ -114,26 +122,29 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
         buildRunParams(
           params,
           dispatch.nextAgent,
-          buildAgentTask(params, dispatch.nextAgent, dispatch.task, outputs),
+          buildAgentTask(params, dispatch.nextAgent, dispatch.task, outputs, latestJudgeDecision),
           effectiveAgentOutputSchema(params, dispatch.nextAgent)
         )
       );
     } catch (error) {
       const recovered = recoverAgentFailure(targetName, dispatch.task, error);
       output = recovered.output;
-      handoffStatus = "failed";
+      kind = recovered.kind;
+      status = "failed";
       handoffSummary = recovered.summary;
     }
 
-    outputs.push({
+    const entry = await recordOutput(params, outputs, {
       agent: targetName,
       task: dispatch.task,
-      output
+      output,
+      kind,
+      status
     });
 
     let judgeRecord: JudgeDecisionRecord | undefined;
-    if (dispatch.nextAgent === "judge" && handoffStatus === "completed") {
-      const settled = await settleJudgeDecision(params, dispatch, outputs, output);
+    if (dispatch.nextAgent === "judge" && status === "completed") {
+      const settled = await settleJudgeDecision(params, dispatch, outputs, output, entry);
       output = settled.output;
       judgeRecord = settled.record;
       if (judgeRecord) {
@@ -143,7 +154,7 @@ export async function runOrchestration(params: RunOrchestrationParams): Promise<
       }
     }
 
-    await params.log.appendTrace({ agent: targetName, phase: "handoff", status: handoffStatus, summary: handoffSummary, fromAgent: targetName, toAgent: "Supervisor Agent", input: dispatch.task, output, ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {}) });
+    await params.log.appendTrace({ agent: targetName, phase: "handoff", status, summary: handoffSummary, fromAgent: targetName, toAgent: "Supervisor Agent", input: dispatch.task, output, ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {}) });
   }
 
   const supervisorBackend = getAgentBackend(params, "supervisor");
@@ -225,7 +236,9 @@ function buildRunParams(
 /**
  * 在 `runtime.requireUpstreamOutput` 开启时检查 Critic / Judge 派发是否有上游产出，缺失时返回拒绝反馈。
  *
- * 没有上游产出的评审只能凭空编造结果，所以 Runtime 直接拒绝，不浪费一轮评审。
+ * 只有 `status === "completed"` 的产出才算有效上游：被阻塞或被中断的 Builder 没有可评审的内容，
+ * 让它通过前置校验只会让 Critic 去评审一段阻塞说明。没有上游产出的评审只能凭空编造结果，
+ * 所以 Runtime 直接拒绝，不浪费一轮评审。
  */
 function validateDispatchPrerequisites(
   params: RunOrchestrationParams,
@@ -237,7 +250,9 @@ function validateDispatchPrerequisites(
   }
 
   const hasAgent = (name: string) =>
-    outputs.some((entry) => entry.agent === name && (entry.output ?? "").trim().length > 0);
+    outputs.some(
+      (entry) => entry.agent === name && entry.status === "completed" && (entry.output ?? "").trim().length > 0
+    );
 
   if (dispatch.nextAgent === "critic" && !hasAgent("Builder Agent")) {
     return buildMissingUpstreamFeedback("critic");
@@ -260,7 +275,8 @@ async function settleJudgeDecision(
   params: RunOrchestrationParams,
   dispatch: Dispatch,
   outputs: AgentOutput[],
-  firstOutput: string | undefined
+  firstOutput: string | undefined,
+  firstEntry: AgentOutput
 ): Promise<{
   output: string | undefined;
   record: JudgeDecisionRecord | undefined;
@@ -268,43 +284,55 @@ async function settleJudgeDecision(
 }> {
   const firstCheck = checkJudgeOutput(firstOutput);
   if (firstCheck.record) {
-    return { output: firstOutput, record: firstCheck.record };
+    return { output: firstOutput, record: { ...firstCheck.record, outputIndex: firstEntry.index } };
   }
 
   await recordJudgeProtocolFailure(params, dispatch, outputs, firstOutput, firstCheck.error);
 
   const retryTask = buildJudgeRetryTask(firstOutput, firstCheck.error);
   let retryOutput: string | undefined;
+  let retryKind: AgentOutputKind = "judge_retry";
   try {
     retryOutput = await getAgentBackend(params, "judge").runAgent(
       buildRunParams(params, "judge", retryTask, judgeJsonSchema)
     );
   } catch (error) {
-    retryOutput = recoverAgentFailure(toAgentName("judge"), retryTask, error).output;
+    const recovered = recoverAgentFailure(toAgentName("judge"), retryTask, error);
+    retryOutput = recovered.output;
+    retryKind = recovered.kind;
   }
 
-  outputs.push({
+  const retryEntry = await recordOutput(params, outputs, {
     agent: toAgentName("judge"),
     task: retryTask,
-    output: retryOutput
+    output: retryOutput,
+    kind: retryKind,
+    status: retryKind === "judge_retry" ? "completed" : "failed"
   });
 
   const retryCheck = checkJudgeOutput(retryOutput);
   if (retryCheck.record) {
-    return { output: retryOutput, record: retryCheck.record };
+    return { output: retryOutput, record: { ...retryCheck.record, outputIndex: retryEntry.index } };
   }
 
   await recordJudgeProtocolFailure(params, dispatch, outputs, retryOutput, retryCheck.error);
 
   const question = buildJudgeEscalationQuestion(retryOutput, retryCheck.error, outputs);
   const answer = await params.askHuman(question);
-  outputs.push({
+  const humanEntry = await recordOutput(params, outputs, {
     agent: "Human",
     task: question,
-    output: answer
+    output: answer,
+    kind: "human_answer",
+    status: "completed"
   });
 
-  return { output: retryOutput, record: undefined, humanRecord: resolveHumanJudgeRecord(answer) };
+  const humanRecord = resolveHumanJudgeRecord(answer);
+  return {
+    output: retryOutput,
+    record: undefined,
+    humanRecord: humanRecord ? { ...humanRecord, outputIndex: humanEntry.index } : undefined
+  };
 }
 
 /**
@@ -356,10 +384,12 @@ async function recordJudgeProtocolFailure(
 ): Promise<void> {
   const feedback = buildJudgeProtocolFailureFeedback(protocolError);
   await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: feedback, input: dispatch.task, output });
-  outputs.push({
+  await recordOutput(params, outputs, {
     agent: "Runtime",
     task: dispatch.task,
-    output: feedback
+    output: feedback,
+    kind: "runtime_block",
+    status: "failed"
   });
 }
 
@@ -470,29 +500,96 @@ function formatJudgeValidationFailure(validation: JudgeValidation): string {
  * 把可恢复的 backend 错误转换成写入历史的产出，让控制权回到 Supervisor；不可恢复的错误原样抛出，结束运行。
  *
  * 可恢复的有两类：超时或轮数上限导致的中断（AGENT_INTERRUPTED），以及权限、沙箱阻塞（PERMISSION_BLOCKED）。
+ * 两者在账本里以不同 `kind` 区分，下游不必再读 output 文本判断。
  */
-function recoverAgentFailure(agentName: string, task: string, error: unknown): { output: string; summary: string } {
+function recoverAgentFailure(
+  agentName: string,
+  task: string,
+  error: unknown
+): { output: string; summary: string; kind: Extract<AgentOutputKind, "blocked" | "interrupted"> } {
   if (error instanceof AgentInterruptedError) {
     return {
       output: buildAgentInterruptedOutput(agentName, task, error.reason, error.limit),
-      summary: `${agentName} was interrupted (${error.reason}) and returned control to Supervisor.`
+      summary: `${agentName} was interrupted (${error.reason}) and returned control to Supervisor.`,
+      kind: "interrupted"
     };
   }
   if (isPermissionBlockedError(error)) {
     return {
       output: buildPermissionBlockedOutput(agentName, task, error),
-      summary: `${agentName} was blocked by permissions and returned control to Supervisor.`
+      summary: `${agentName} was blocked by permissions and returned control to Supervisor.`,
+      kind: "blocked"
     };
   }
   throw error;
 }
 
 /**
- * 按错误信息中的关键词判断 backend 调用是否因权限、审批或沙箱被阻塞。
+ * 判定 backend 调用是否因权限、审批或沙箱被阻塞。
+ *
+ * 分类在 adapter 的错误归一化处完成，这里只按类型分支，不再匹配错误文本。
  */
 function isPermissionBlockedError(error: unknown): boolean {
+  return error instanceof PermissionBlockedError;
+}
+
+/**
+ * 历史条目的唯一出口：分配序号、把全文落盘、写入共享历史。
+ *
+ * `kind` 只能在这里被赋值，6 处写入点各自传值必然漂移，所以都收敛到这一个函数。
+ *
+ * 落盘是**尽力而为**，不是运行的硬依赖：磁盘满或权限错误不能终止整次编排，也不能让这一步
+ * 从账本里消失（那会让 Supervisor 丢掉一步上下文，序号还会断号）。写入失败时条目照常入账，
+ * `outputPath` 留空，清单渲染据此退回全文。
+ */
+async function recordOutput(
+  params: RunOrchestrationParams,
+  outputs: AgentOutput[],
+  entry: {
+    agent: string;
+    task: string;
+    output: string | undefined;
+    kind: AgentOutputKind;
+    status: AgentOutputStatus;
+  }
+): Promise<AgentOutput> {
+  const index = outputs.length + 1;
+  let outputPath: string | undefined;
+  try {
+    outputPath = await params.log.writeAgentOutput({ index, ...entry });
+  } catch (error) {
+    outputPath = undefined;
+    await reportOutputWriteFailure(params, index, entry.agent, error);
+  }
+
+  const record: AgentOutput = { index, ...entry, outputPath };
+  outputs.push(record);
+  return record;
+}
+
+/**
+ * 落盘失败只告警，不改变控制流。
+ *
+ * 告警本身也走日志系统，磁盘不可用时同样会失败，所以再包一层：告警是尽力而为，
+ * 不能让"记录告警失败"成为新的崩溃点。
+ */
+async function reportOutputWriteFailure(
+  params: RunOrchestrationParams,
+  index: number,
+  agent: string,
+  error: unknown
+): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
-  return /\b(permission|approval|denied|not allowed|disallowed|forbidden|sandbox|read-only|readonly|operation not permitted|eacces|eperm)\b/i.test(
-    message
-  );
+  try {
+    await params.log.appendEvent("Agent Output Write Failed", { index, agent, error: message });
+    await params.log.appendTrace({
+      agent: "Runtime",
+      phase: "error",
+      status: "failed",
+      summary: `Could not persist output ${index} for ${agent}; the entry stays in history and manifest rendering falls back to full text.`,
+      output: message
+    });
+  } catch {
+    // 日志系统本身不可用：已经无处可写，继续运行比在这里崩溃更安全。
+  }
 }

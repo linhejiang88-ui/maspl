@@ -77,7 +77,9 @@ const rolesConfigSchema = z.object({
       ]),
       disallowedTools: z.array(z.string().min(1)).default([]),
       autoPassHuman: z.boolean().default(false),
-      requireUpstreamOutput: z.boolean().default(false)
+      requireUpstreamOutput: z.boolean().default(false),
+      contextMode: z.enum(["full", "manifest"]).default("full"),
+      manifestRecentK: z.number().int().positive().default(3)
     })
     .default({
       backend: "codex",
@@ -94,7 +96,9 @@ const rolesConfigSchema = z.object({
       ],
       disallowedTools: [],
       autoPassHuman: false,
-      requireUpstreamOutput: false
+      requireUpstreamOutput: false,
+      contextMode: "full",
+      manifestRecentK: 3
     })
 });
 

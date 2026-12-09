@@ -1,4 +1,5 @@
 import { isRecord, toAgentName } from "../backend/agent-name.js";
+import { normalizeBackendError } from "../backend/errors.js";
 import { startLongRunReminder } from "../backend/long-run-reminder.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
@@ -51,6 +52,9 @@ async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSession
       permissionMode: permissionModeForAgent(params),
       allowedTools: allowedToolsForAgent(params),
       disallowedTools: params.roles.runtime.disallowedTools,
+      ...(readableOutputDirectories(params).length > 0
+        ? { additionalDirectories: readableOutputDirectories(params) }
+        : {}),
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
@@ -67,6 +71,7 @@ async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSession
       model: options.model,
       permissionMode: options.permissionMode,
       allowedTools: options.allowedTools,
+      additionalDirectories: "additionalDirectories" in options ? options.additionalDirectories : undefined,
       resume: options.resume,
       structuredOutput: params.outputSchema !== undefined
     });
@@ -274,6 +279,16 @@ function permissionModeForAgent(params: ClaudeAgentRunParams): string {
   return resolvePermissionMode(roleFor(params), params.agent);
 }
 
+/**
+ * manifest 模式下 Agent 要按清单里的路径读取历史产出，而产出目录在 cwd 之外。
+ *
+ * 用 `additionalDirectories` 单独放开这一个目录，不动 `permissionMode` 和 `allowedTools`：
+ * 读得到历史，不等于放宽了写权限。
+ */
+function readableOutputDirectories(params: ClaudeAgentRunParams): string[] {
+  return params.roles.runtime.contextMode === "manifest" ? [params.log.outputsDir] : [];
+}
+
 function roleFor(params: ClaudeAgentRunParams) {
   return params.roles[params.agent];
 }
@@ -284,12 +299,10 @@ function normalizeClaudeModel(model: string | undefined): string | undefined {
 
 
 /**
- * 把 Claude SDK 抛出的非 Error 值包装成 Error；运行时长不会触发中止，所以这里不处理超时。
+ * 归一化 Claude SDK 的错误：非 Error 值包装成 Error，权限或沙箱拒绝转成 PermissionBlockedError。
+ *
+ * 运行时长不会触发中止，所以这里不处理超时。
  */
 function normalizeClaudeError(error: unknown): Error {
-  if (error instanceof Error) {
-    return error;
-  }
-
-  return new Error(String(error));
+  return normalizeBackendError(error);
 }

@@ -65,12 +65,12 @@ Supervisor 可选的目标由 `dispatchAgentArrays` 限定为 `builder | critic 
 
 ### 2.3 派发前的拦截
 
-`validateDispatchPrerequisites` 在 `runtime.requireUpstreamOutput: true` 时检查上游产出：
+`validateDispatchPrerequisites` 在 `runtime.requireUpstreamOutput: true` 时检查上游产出，只认 `status: completed` 且非空的条目：
 
-- 派发 `critic` 但历史里没有非空的 Builder 输出：拦截。
-- 派发 `judge` 但历史里既没有 Builder 也没有 Critic 的非空输出：拦截。
+- 派发 `critic` 但历史里没有完成的 Builder 产出：拦截。被权限阻塞或被中断的 Builder 不算，它没有可评审的内容。
+- 派发 `judge` 但历史里既没有 Builder 也没有 Critic 的完成产出：拦截。
 
-被拦截时不会调用目标 Agent。Runtime 把拦截原因作为 `Runtime` 条目写入历史（`task` 为被拒绝的指令），下一轮 Supervisor 在历史里看到这条错误并改派。
+被拦截时不会调用目标 Agent。Runtime 把拦截原因作为 `Runtime` 条目写入历史（`task` 为被拒绝的指令，`kind` 为 `runtime_block`），下一轮 Supervisor 在历史里看到这条错误并改派。
 
 ## 3. Handoff context 的构建
 
@@ -80,21 +80,31 @@ Handoff context 有两份，分别给 Supervisor 和被选中的 Agent。两者�
 
 ```ts
 type AgentOutput = {
+  index: number;            // 历史序号，从 1 开始
   agent: string;            // "Builder Agent" | "Critic Agent" | "Judge Agent" | "Human" | "Runtime"
   task: string;             // 当时 Supervisor 派发的指令
   output: string | undefined;
+  kind: AgentOutputKind;    // agent_output | judge_retry | human_answer | runtime_block | blocked | interrupted
+  status: "completed" | "failed";
+  outputPath?: string;      // 该条全文的落盘绝对路径；落盘失败时为空
 };
 ```
 
-它是整个运行唯一的跨 Agent 状态，按时间追加，只增不删。以下情况会追加条目：
+它是整个运行唯一的跨 Agent 状态，按时间追加，只增不删。所有写入都经过 `recordOutput` 这一个出口：它分配序号、把全文落盘到 `<workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md`，再写进 `outputs[]`。调用点只传 `kind` / `status`，不允许自己拼条目。
 
-| 来源 | 时机 |
-| --- | --- |
-| Builder / Critic / Judge | 目标 Agent 返回后，原样写入。Judge 首次输出不合规时，重试输出会作为第二条 Judge 条目追加，首次输出不会被覆盖 |
-| Human | `nextAgent: "human"` 得到回答后，或 Judge 两次不合规升级人工后 |
-| Runtime | 上游产出缺失被拦截；Judge 每次输出不合规（`recordJudgeProtocolFailure`） |
+落盘是尽力而为，不是运行的硬依赖。写入失败时 `recordOutput` 捕获异常、把 `outputPath` 留空、照常 push 条目，并在会话日志里写一条 `Agent Output Write Failed` 告警；告警本身失败也不再抛出。这样磁盘故障不会终止编排，也不会让账本断号。manifest 渲染对 `outputPath` 为空的条目退回全文展开——索引行的意义是让 Agent 按路径读原文，路径不存在时给索引等于让它读一个不存在的文件。
 
-`formatAgentOutputs` 把历史渲染成文本。历史为空时输出 `(none)`，否则每条为：
+| 来源 | `kind` | `status` | 时机 |
+| --- | --- | --- | --- |
+| Builder / Critic / Judge | `agent_output` | `completed` | 目标 Agent 返回后，原样写入。Judge 首次输出不合规时，重试输出作为 `judge_retry` 追加，首次输出不会被覆盖 |
+| Human | `human_answer` | `completed` | `nextAgent: "human"` 得到回答后，或 Judge 两次不合规升级人工后 |
+| Runtime | `runtime_block` | `failed` | 上游产出缺失被拦截；Judge 每次输出不合规（`recordJudgeProtocolFailure`） |
+| 任一角色 | `blocked` | `failed` | backend 抛 `PermissionBlockedError`（权限、审批或沙箱拒绝） |
+| 任一角色 | `interrupted` | `failed` | backend 抛 `AgentInterruptedError`（轮数上限） |
+
+`blocked` 与 `interrupted` 在账本里是两个不同的值，下游不必再读 `output` 开头的哨兵字符串来区分。会话日志的 handoff status 也由条目派生，没有第二份状态。
+
+`formatAgentOutputs` 把历史渲染成文本，按 `runtime.contextMode` 分两种模式。`full` 模式（缺省）历史为空时输出 `(none)`，否则每条为：
 
 ```text
 ## <序号>. <agent>
@@ -105,7 +115,15 @@ Output:
 <output 或 (no output)>
 ```
 
-目前没有截断或摘要：每个 handoff 都带完整历史。
+`manifest` 模式只展开**最近 `manifestRecentK` 条**、**最新一条合规 Judge 裁决**、以及**未闭合**的条目（`blocked` / `interrupted` 且此后没有同角色的 `completed` 产出），其余每条压成一行索引：
+
+```text
+- <序号>. <agent> | <kind>/<status> | <单行摘要> | <产出文件绝对路径>
+```
+
+段落开头固定写一句约束：全文只覆盖最近与未闭合条目，带路径的行是索引而不是产出本身，必须先读文件，读不到就上报，不得按摘要推测。摘要由 `summarizeOutputForManifest` 按固定规则生成，不调用模型；阻塞与中断条目取 `Reason:` 之后那一行。
+
+历史为空时两种模式都输出 `(none)`；强制收尾（`buildForcedFinalTask`）固定用 `full`，不受 `contextMode` 影响。
 
 ### 3.2 给 Supervisor 的 context：`buildDispatchTask`
 
@@ -118,7 +136,7 @@ Output:
 | 3 | `Current working directory:` | `workingDirectory`，缺省为 workspace |
 | 4 | `MASPL workspace:` | artifact workspace 路径 |
 | 5 | `Latest Judge decision:` | 仅在本次运行已有合规裁决时出现 |
-| 6 | `Agent outputs so far:` | `formatAgentOutputs(outputs)` |
+| 6 | `Agent outputs so far:` | `formatAgentOutputs(outputs, contextOptions)`，按 `contextMode` 渲染 |
 | 7 | 派发要求 | "Decide the next agent and the exact task it should run."，并按 `autoPassHuman` 切换对人工问题的写法要求 |
 | 8 | `dispatchProtocolInstruction` | JSON schema 和规则 |
 
@@ -149,7 +167,7 @@ Task from Supervisor:
 <dispatch.task>            ← handoff 指令
 
 Agent outputs so far:
-<formatAgentOutputs(outputs)>   ← 包含到目前为止所有 Agent 的产出
+<formatAgentOutputs(outputs, contextOptions)>   ← 历史，按 contextMode 渲染
 
 <返回协议，仅 judge>
 
@@ -161,6 +179,7 @@ Follow your role prompt and return your result to Supervisor.
 - **指令与历史分开**：`Task from Supervisor` 是 Supervisor 这一轮写的指令，`Agent outputs so far` 是事实记录。Supervisor 不需要在 `task` 里复述上游结果，Runtime 会附上。Critic 和 Judge 的 prompt 因此可以直接引用"上游产出"。
 - **只有 Judge 带返回协议**：`buildAgentProtocolInstruction` 对 `judge` 返回 `judgeProtocolInstructionFor(mergeJudgeSchema(...))`，其他角色返回 `undefined`。同一份合并后的 schema 通过 `effectiveAgentOutputSchema` 作为 `outputSchema` 传给 backend。
 - **角色差异不在 context 里**：角色 prompt 不由 `buildAgentTask` 拼接，由 backend adapter 在调用时加上（见下节）。
+- **manifest 模式下 Agent 要能读产出目录**：产出目录在 `workingDirectory` 之外，Claude adapter 用 `additionalDirectories: [log.outputsDir]` 单独放开这一个目录，不动 `permissionMode` 和 `allowedTools`。Codex 的 `read-only` / `workspace-write` 限制写而非读，但仍以实测为准。
 
 ### 3.4 adapter 如何使用 context
 
@@ -176,7 +195,7 @@ Follow your role prompt and return your result to Supervisor.
 | 场景 | 行为 |
 | --- | --- |
 | Judge 输出不合规 | `settleJudgeDecision` 在同一 Judge 会话内用 `buildJudgeRetryTask` 重试一次。仍不合规则升级为人工问题（`buildJudgeEscalationQuestion`）：问题里附 result summary，Human 在 `SATISFIED / NOT_SATISFIED / NEED_HUMAN` 中选一个，默认 `NOT_SATISFIED`。选择经 `parseHumanJudgeDecision` 解析、`buildHumanJudgeRecord` 按决策表校验后，作为带"由 Human 选择"标注的 `Latest Judge decision` 交给 Supervisor。两次非法输出都保留在历史里 |
-| Agent 因权限被阻塞 | 捕获权限类错误，用 `buildPermissionBlockedOutput` 生成 `PERMISSION_BLOCKED` 文本作为该 Agent 的产出，handoff 状态记为 `failed`，控制权回到 Supervisor，由它去问人。非权限类错误直接抛出 |
+| Agent 因权限被阻塞 | adapter 在错误归一化处把权限或沙箱拒绝转成 `PermissionBlockedError`（`normalizeBackendError`），Runtime 按类型识别，用 `buildPermissionBlockedOutput` 生成 `PERMISSION_BLOCKED` 文本作为该 Agent 的产出，`kind` 记为 `blocked`、状态 `failed`，控制权回到 Supervisor，由它去问人。判定只认强特征（`operation not permitted`、`EACCES`/`EPERM`、`permission denied`、`read-only file system`、`sandbox` 与拒绝类动词同现）；`denied`/`not allowed`/`forbidden`/`approval` 单独出现不算，配额与鉴权类错误直接抛出、结束运行。原始错误通过 `cause` 保留。**已知限制**：Claude 的权限拒绝多以 `SDKResultError` 返回而非抛错，该路径当前会被记成 `completed` + `(no output)`，见 `openspec/changes/2026-12-09-manifest-context/proposal.md` 的 Known Limitations |
 | 派发预算耗尽 | 循环超过 `maxTurns` 后，Runtime 用 `buildForcedFinalTask(outputs)` 让 Supervisor 总结当前状态，写入 `result.md` |
 
 ## 5. 可观测性
@@ -194,5 +213,7 @@ Follow your role prompt and return your result to Supervisor.
 
 这些来自当前实现，改动前需要知道：
 
-- 历史全量传递，没有截断。运行越长，每次 handoff 的 prompt 越大。
+- 历史默认全量传递（`contextMode: full`），没有截断。运行越长，每次 handoff 的 prompt 越大。`manifest` 模式把旧条目压成索引行，代价是 Agent 必须按路径读文件；读不到文件时它应当上报而不是推测。
+- 清单模式不是严格 O(n)：每步仍是 K 条全文加 (n−K) 条索引行，只是索引行的常数比全文小一个量级。
+- 产出文件会随运行增长：每条历史一个文件，内容不截断。目前没有清理策略。
 - Codex 每次调用都会把角色 prompt 放在任务前面重发一遍，即使 thread 是续接的。

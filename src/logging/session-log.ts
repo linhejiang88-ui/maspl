@@ -39,6 +39,8 @@ export type SessionLog = {
   resultPath: string;
   finalResultPath: string;
   agentSessionsPath: string;
+  /** 本次运行的历史产出目录，manifest 模式下 Agent 按路径读取它。 */
+  outputsDir: string;
   appendEvent(kind: string, value: unknown, options?: { realtime?: boolean }): Promise<void>;
   appendTrace(entry: AgentTraceEntry): Promise<void>;
   registerAgentSession(params: {
@@ -47,6 +49,20 @@ export type SessionLog = {
     sessionId?: string | null;
   }): Promise<AgentSessionRecord>;
   writeResult(body: string): Promise<void>;
+  writeAgentOutput(params: AgentOutputFile): Promise<string>;
+};
+
+/**
+ * 一条历史产出的落盘内容：分类、状态、当次任务和完整输出。
+ * 输出不截断，manifest 模式的清单只给路径，细节由 Agent 自己读这个文件。
+ */
+export type AgentOutputFile = {
+  index: number;
+  agent: string;
+  kind: string;
+  status: string;
+  task: string;
+  output: string | undefined;
 };
 
 /**
@@ -81,8 +97,10 @@ export async function createSessionLog(params: {
   const workingDirectory = params.workingDirectory ?? params.workspace;
   const finalResultPath = params.finalResultPath ?? resultPath;
   const agentSessionsPath = path.join(dir, "agent-sessions.json");
+  const outputsDir = path.join(dir, "outputs");
 
   await mkdir(dir, { recursive: true });
+  await mkdir(outputsDir, { recursive: true });
   await writeFile(
     logPath,
     `# MASPL Session ${runId}
@@ -111,6 +129,7 @@ Each step records its input, output, and result. Long input values are compresse
     resultPath,
     finalResultPath,
     agentSessionsPath,
+    outputsDir,
     appendEvent: async (kind, value, options) => {
       const content = stringifyForLog(value);
       await appendFile(
@@ -196,8 +215,41 @@ Each step records its input, output, and result. Long input values are compresse
       }
       await appendFile(logPath, `\n## Result Artifact\n${finalResultPath}\n\nInternal copy: ${resultPath}\n`, "utf8");
       printRealtime(formatRealtimeLine(new Date(), "Runtime", "result", finalResultPath));
+    },
+    writeAgentOutput: async (entry) => {
+      const filePath = path.join(outputsDir, `${entry.index}-${agentSlug(entry.agent)}.md`);
+      await writeFile(filePath, formatAgentOutputFile(entry), "utf8");
+      return filePath;
     }
   };
+}
+
+/**
+ * 产出文件的命名后缀：角色名去掉 Agent 后缀再转小写，`Builder Agent` → `builder`。
+ */
+function agentSlug(agent: string): string {
+  const slug = agent
+    .toLowerCase()
+    .replace(/\s+agent$/, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "agent";
+}
+
+function formatAgentOutputFile(entry: AgentOutputFile): string {
+  return `# ${entry.index}. ${entry.agent}
+
+- kind: ${entry.kind}
+- status: ${entry.status}
+
+## Task
+
+${entry.task}
+
+## Output
+
+${entry.output ?? "(no output)"}
+`;
 }
 
 // SDK 的生命周期事件（thread/turn 开始与结束、推理片段、系统事件）只带原始事件 metadata，

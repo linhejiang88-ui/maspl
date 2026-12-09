@@ -1,5 +1,6 @@
 import type { AgentInterruptReason } from "../backend/errors.js";
 import type { AgentRoleName } from "../backend/types.js";
+import type { ContextMode } from "../types.js";
 import {
   dispatchProtocolInstruction,
   humanJudgeChoiceArrays,
@@ -49,7 +50,7 @@ export function buildDispatchTask(
   sections.push(
     "",
     "Agent outputs so far:",
-    formatAgentOutputs(outputs),
+    formatAgentOutputs(outputs, contextOptions(params, latestJudgeDecision)),
     "",
     `Decide the next agent and the exact task it should run. ${humanInputNote}`,
     dispatchProtocolInstruction
@@ -86,12 +87,14 @@ TASK:
  *
  * 包含目标、工作目录与 workspace、Supervisor 派发的任务正文和全部历史产出。
  * 只有 Judge 额外附上裁决协议；Builder、Critic 输出自由文本。
+ * `latestJudgeDecision` 只用于 manifest 模式定位要展开的裁决条目，缺省时按最近 K 条处理。
  */
 export function buildAgentTask(
   params: RunOrchestrationParams,
   agent: AgentRoleName,
   task: string,
-  outputs: AgentOutput[]
+  outputs: AgentOutput[],
+  latestJudgeDecision?: JudgeDecisionRecord
 ): string {
   const protocol = buildAgentProtocolInstruction(params, agent);
   return `Goal:
@@ -107,7 +110,7 @@ Task from Supervisor:
 ${task}
 
 Agent outputs so far:
-${formatAgentOutputs(outputs)}
+${formatAgentOutputs(outputs, contextOptions(params, latestJudgeDecision))}
 ${protocol ? `\n${protocol}\n` : ""}
 
 Follow your role prompt and return your result to Supervisor.`;
@@ -115,13 +118,15 @@ Follow your role prompt and return your result to Supervisor.`;
 
 /**
  * 构建调度轮数耗尽后让 Supervisor 收尾的任务：总结当前状态、产物位置以及使用或验证方法。
+ *
+ * 收尾必须基于完整历史，所以固定用 `full` 渲染，不受 `contextMode` 影响。
  */
 export function buildForcedFinalTask(outputs: AgentOutput[]): string {
   return `The dispatch budget is exhausted. Summarize the current state for the user.
 Include final output, where the output lives in the current working directory, and how to use or verify it.
 
 Agent outputs:
-${formatAgentOutputs(outputs)}`;
+${formatAgentOutputsFull(outputs)}`;
 }
 
 /**
@@ -311,24 +316,162 @@ function formatLatestJudgeDecision(record: JudgeDecisionRecord | undefined): str
   return lines.join("\n");
 }
 
+type ContextOptions = {
+  mode: ContextMode;
+  recentK: number;
+  latestJudgeIndex?: number;
+};
+
+function contextOptions(
+  params: RunOrchestrationParams,
+  latestJudgeDecision: JudgeDecisionRecord | undefined
+): ContextOptions {
+  return {
+    mode: params.roles.runtime.contextMode === "manifest" ? "manifest" : "full",
+    recentK: params.roles.runtime.manifestRecentK ?? 3,
+    latestJudgeIndex: latestJudgeDecision?.outputIndex
+  };
+}
+
 /**
- * 把历史产出按顺序格式化成带编号的 Markdown 段落，每段包含 Agent、任务和产出。
+ * 按 `contextMode` 渲染历史产出：`full` 每条全文，`manifest` 只展开最近与未闭合的条目。
  */
-function formatAgentOutputs(outputs: AgentOutput[]): string {
+function formatAgentOutputs(outputs: AgentOutput[], options: ContextOptions): string {
+  return options.mode === "manifest" ? formatAgentOutputsManifest(outputs, options) : formatAgentOutputsFull(outputs);
+}
+
+/**
+ * 全文渲染：每条一段，包含序号、Agent、任务和完整输出。`full` 模式的文本与引入清单模式之前逐字一致。
+ */
+function formatAgentOutputsFull(outputs: AgentOutput[]): string {
   if (outputs.length === 0) {
     return "(none)";
   }
 
-  return outputs
-    .map(
-      (entry, index) => `## ${index + 1}. ${entry.agent}
+  return outputs.map(formatAgentOutputFull).join("\n\n");
+}
+
+function formatAgentOutputFull(entry: AgentOutput): string {
+  return `## ${entry.index}. ${entry.agent}
 Task:
 ${entry.task}
 
 Output:
-${entry.output ?? "(no output)"}`
-    )
-    .join("\n\n");
+${entry.output ?? "(no output)"}`;
+}
+
+/**
+ * 清单渲染：最近 K 条、最新一条合规裁决、以及未闭合的阻塞/中断条目展开全文，其余只留一行索引。
+ *
+ * 段落开头的约束是这条功能的前提：Agent 必须按路径读文件，不能拿摘要当产出。
+ */
+function formatAgentOutputsManifest(outputs: AgentOutput[], options: ContextOptions): string {
+  if (outputs.length === 0) {
+    return "(none)";
+  }
+
+  const blocks = [manifestConstraint];
+  let indexRun: string[] = [];
+  const flushIndexRun = () => {
+    if (indexRun.length > 0) {
+      blocks.push(indexRun.join("\n"));
+      indexRun = [];
+    }
+  };
+
+  for (let position = 0; position < outputs.length; position += 1) {
+    const entry = outputs[position]!;
+    if (shouldExpand(entry, position, outputs, options)) {
+      flushIndexRun();
+      blocks.push(formatAgentOutputFull(entry));
+    } else {
+      indexRun.push(formatAgentOutputIndex(entry));
+    }
+  }
+  flushIndexRun();
+  return blocks.join("\n\n");
+}
+
+const manifestConstraint =
+  "Context manifest: full text is included only for the most recent entries and for entries that are still open (a blocked or interrupted entry with no later successful output from the same agent). Lines below marked with a file path are index entries, not the output itself: read that file before you rely on the entry, and do not infer, summarize, or fabricate its content from the one-line summary. If a path cannot be read, say so in your output instead of guessing.";
+
+/**
+ * 判定一条历史是否展开全文：没有落盘路径的条目、最近 K 条、最新合规裁决所在条目、以及未闭合的阻塞/中断条目。
+ *
+ * 没有路径必须展开：索引行的作用是让 Agent 按路径去读原文，路径不存在时给出索引行等于让它
+ * 读一个不存在的文件，正好触发清单约束里"读不到就上报"的最坏分支。
+ */
+function shouldExpand(
+  entry: AgentOutput,
+  position: number,
+  outputs: AgentOutput[],
+  options: ContextOptions
+): boolean {
+  if (!entry.outputPath) {
+    return true;
+  }
+
+  if (position >= outputs.length - options.recentK) {
+    return true;
+  }
+
+  if (options.latestJudgeIndex !== undefined && entry.index === options.latestJudgeIndex) {
+    return true;
+  }
+
+  return isUnclosedBlock(entry, position, outputs);
+}
+
+/**
+ * 未闭合 = 这条是阻塞或中断，且此后没有同一角色 `completed` 的产出。
+ * 重派成功后旧的阻塞条目就收进索引，只有还卡着的那条继续展开。
+ */
+function isUnclosedBlock(entry: AgentOutput, position: number, outputs: AgentOutput[]): boolean {
+  if (entry.kind !== "blocked" && entry.kind !== "interrupted") {
+    return false;
+  }
+
+  const closed = outputs
+    .slice(position + 1)
+    .some((later) => later.agent === entry.agent && later.status === "completed");
+  return !closed;
+}
+
+/**
+ * 索引行：序号、角色、分类、状态、单行摘要和产出文件的绝对路径。
+ *
+ * 正常情况下 `shouldExpand` 已把无路径条目挡在索引行之外；这里的占位文本只是防御，
+ * 避免把字面 `undefined` 写进 prompt。
+ */
+function formatAgentOutputIndex(entry: AgentOutput): string {
+  return `- ${entry.index}. ${entry.agent} | ${entry.kind}/${entry.status} | ${summarizeOutputForManifest(entry)} | ${entry.outputPath ?? "(not persisted)"}`;
+}
+
+const manifestSummaryLimit = 120;
+
+/**
+ * 为索引行生成确定性的一行摘要：不调用模型，只取输出里最有信息量的那一行。
+ *
+ * 阻塞与中断的 output 以哨兵开头，正文在 `Reason:` 之后，所以优先取它；
+ * 其余取第一行有效文本。
+ */
+function summarizeOutputForManifest(entry: AgentOutput): string {
+  const raw = (entry.output ?? "").trim();
+  if (!raw) {
+    return "(no output)";
+  }
+
+  const lines = raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const reasonAt = lines.indexOf("Reason:");
+  const picked = reasonAt >= 0 && lines[reasonAt + 1] ? lines[reasonAt + 1]! : lines[0]!;
+  return truncateForManifest(picked.replace(/\s+/g, " "));
+}
+
+function truncateForManifest(text: string): string {
+  return text.length > manifestSummaryLimit ? `${text.slice(0, manifestSummaryLimit)}...` : text;
 }
 
 const summaryEntryLimit = 600;
@@ -341,13 +484,21 @@ function truncateForSummary(text: string): string {
 }
 
 /**
- * 为 Human 生成确定性的结果摘要：取 Builder 和 Critic 各自最新的非空产出，不额外调用模型。
- * 完整历史仍在 session.md 里。
+ * 为 Human 生成确定性的结果摘要：取 Builder 和 Critic 各自最新的已完成产出，不额外调用模型。
+ * 被阻塞、被中断或 Runtime 拦截的条目不是结果，不进入摘要；完整历史仍在 session.md 里。
  */
 function summarizeResultForHuman(outputs: AgentOutput[]): string {
   const lines: string[] = [];
   for (const agent of ["Builder Agent", "Critic Agent"]) {
-    const latest = [...outputs].reverse().find((entry) => entry.agent === agent && (entry.output ?? "").trim());
+    const latest = [...outputs]
+      .reverse()
+      .find(
+        (entry) =>
+          entry.agent === agent &&
+          entry.kind === "agent_output" &&
+          entry.status === "completed" &&
+          (entry.output ?? "").trim()
+      );
     if (latest) {
       lines.push(`- ${agent}: ${truncateForSummary(latest.output!.trim().replace(/\s+/g, " "))}`);
     }

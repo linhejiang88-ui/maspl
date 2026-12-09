@@ -22,6 +22,11 @@ type NamedAgentRole = AgentRole & {
   description: string;
 };
 
+export type BackendName = "claude" | "codex";
+
+/** 历史产出的渲染方式：`full` 全文，`manifest` 清单 + 按需读文件。 */
+export type ContextMode = "full" | "manifest";
+
 export type RolesConfig = {
   version: number;
   supervisor: NamedAgentRole;
@@ -36,10 +41,10 @@ export type RolesConfig = {
     disallowedTools: string[];
     autoPassHuman: boolean;
     requireUpstreamOutput: boolean;
+    contextMode: ContextMode;
+    manifestRecentK: number;
   };
 };
-
-export type BackendName = "claude" | "codex";
 
 export type RunOptions = {
   taskName: string;

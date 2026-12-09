@@ -1,5 +1,5 @@
 import { isRecord, toAgentName } from "../backend/agent-name.js";
-import { AgentInterruptedError } from "../backend/errors.js";
+import { AgentInterruptedError, normalizeBackendError } from "../backend/errors.js";
 import { startLongRunReminder } from "../backend/long-run-reminder.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
@@ -320,6 +320,17 @@ function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): 
     sandboxModeForPermissionMode(resolvePermissionMode(role, params.agent));
 }
 
+/**
+ * Codex 不需要像 Claude 那样额外放开产出目录。
+ *
+ * `read-only` 与 `workspace-write` 都只收窄**写**：前者 entries 为 `[Root: Read]`，后者为
+ * `Root: Read` + 若干可写根，两种模式的 `has_full_disk_read_access` 都是 true。所以 manifest
+ * 清单里 `<workspace>/.maspl/runs/<run-id>/outputs/` 这类 cwd 之外的路径可以直接读。
+ * 依据：`codex-rs/protocol/src/permissions.rs` 的 `read_only()` / `workspace_write_template()`。
+ *
+ * 唯一的例外是 `unreadable_roots` / `unreadable_globs`，但 Runtime 不会配置它们，`codex doctor`
+ * 在默认配置下报 `denied-read rules 0`。
+ */
 function sandboxModeForPermissionMode(permissionMode: string): CodexSandboxMode {
   if (permissionMode === "plan") {
     return "read-only";
@@ -392,9 +403,5 @@ function isTurnStarted(event: unknown): boolean {
  * 把 Codex SDK 抛出的非 Error 值包装成 Error；运行时长不会触发中止，所以这里不处理超时。
  */
 function normalizeCodexError(error: unknown): Error {
-  if (error instanceof Error) {
-    return error;
-  }
-
-  return new Error(String(error));
+  return normalizeBackendError(error);
 }

@@ -1,7 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { AgentInterruptedError } from "../src/backend/errors.js";
+import { AgentInterruptedError, PermissionBlockedError } from "../src/backend/errors.js";
 import type { AgentBackend, AgentRunParams } from "../src/backend/types.js";
 import { defaultRolesYaml } from "./helpers/default-roles.js";
 import { parseRolesConfig } from "../src/config/roles.js";
@@ -345,7 +345,7 @@ describe("runOrchestration", () => {
       name: "fake",
       async runAgent(params: AgentRunParams) {
         if (params.agent === "builder") {
-          throw new Error("operation not permitted: sandbox denied the write");
+          throw new PermissionBlockedError("operation not permitted: sandbox denied the write");
         }
         if (params.task.includes("PERMISSION_BLOCKED")) {
           return "NEXT_AGENT: done\nTASK:\nFinished with the permission risk stated.";
@@ -854,7 +854,7 @@ Default if blank: cli`;
           return "NEXT_AGENT: builder\nTASK:\nWrite protected file.";
         }
         if (params.agent === "builder") {
-          throw new Error("permission denied: write protected file requires approval");
+          throw new PermissionBlockedError("permission denied: write protected file requires approval");
         }
         if (params.agent === "supervisor" && params.task.includes("PERMISSION_BLOCKED") && !permissionAsked) {
           permissionAsked = true;

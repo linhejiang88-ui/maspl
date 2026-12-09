@@ -90,8 +90,9 @@ MASPL 只有两个配置入口：本地 Codex / Claude Code 环境，以及 `age
 ### 工具与预算
 
 - `runtime.allowedTools` 是硬 allowlist，只有 Claude backend 真正执行：角色工具先与 allowlist 取交集，再传给 Claude Agent SDK。Codex SDK 不接受工具名白名单，Codex 用 `sandboxMode` 限制能力。
-- `runtime.requireUpstreamOutput: true` 时，没有 Builder 产出会拒绝派发 Critic，没有 Builder/Critic 产出会拒绝派发 Judge，并把协议错误回填给 Supervisor，防止它凭空编造上游结果。默认 `false`，`examples/simple_chinese_emo` 已开启。
+- `runtime.requireUpstreamOutput: true` 时，没有完成的 Builder 产出会拒绝派发 Critic，没有 Builder/Critic 的完成产出会拒绝派发 Judge，并把协议错误回填给 Supervisor，防止它凭空编造上游结果。被权限阻塞或被中断的产出不算有效上游。默认 `false`，`examples/simple_chinese_emo` 已开启。
 - `runtime.autoPassHuman: true` 等价于 `--auto-pass-human`，命令行优先。
+- `runtime.contextMode`（默认 `full`）决定历史怎么进 prompt：`full` 每条产出全文附上；`manifest` 只展开最近 `runtime.manifestRecentK`（默认 3）条与仍未闭合的阻塞/中断条目，其余每条一行索引，带序号、角色、分类、状态、单行摘要和产出文件绝对路径。清单模式下 Agent 需要按路径读取文件，Claude backend 会把产出目录加入 `additionalDirectories`，不放宽 `permissionMode`。长跑任务用 `manifest` 能显著压住 prompt 体积，代价是多一次文件读取。
 - `runtime.timeoutMs`（默认 1800000，即 30 分钟）只是提醒间隔：Agent 单次调用每运行满这么久，Runtime 在实时输出和 `session.md` 里写一条提醒，调用照常继续。真正会中断 Agent 的只有 `maxTurns`：超出时 Runtime 把 `AGENT_INTERRUPTED` 作为该 Agent 的产出交回 Supervisor，不结束整次运行。中断不会结束 Agent 启动的后台进程。
 
 ### Codex 沙箱
@@ -235,10 +236,12 @@ Agent 在启动 `maspl run` 的当前目录运行，只有 Builder 预期修改�
 <workspace>/.maspl/runs/<run-id>/session.md
 <workspace>/.maspl/runs/<run-id>/agent-sessions.json
 <workspace>/.maspl/runs/<run-id>/result.md     # 内部 result
+<workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md
 ```
 
 - `result.md` 应说明产出了什么、位于工作目录或 artifact workspace 的哪个路径，以及如何使用或验证。
 - `agent-sessions.json` 记录每个 Agent 的 backend session id，不同 Agent 不共用同一个 id。
+- `outputs/` 保存每条历史条目的全文：序号与历史序号一致，`agent-slug` 由角色名派生（`Builder Agent` → `builder`），文件头部记录 `kind` 与 `status`，输出不截断。`manifest` 模式的清单行直接指向这些文件。
 
 ## 示例
 

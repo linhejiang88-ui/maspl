@@ -2,6 +2,9 @@
 node_modules/
 .pnpm-store/
 
+.workbuddy
+.kiro
+
 # Lockfile policy: repo standard is pnpm-lock.yaml, block accidental npm installs
 package-lock.json
 yarn.lock
