@@ -1,8 +1,11 @@
+import { isRecord, toAgentName } from "../backend/agent-name.js";
+import { normalizeBackendError } from "../backend/errors.js";
+import { startLongRunReminder } from "../backend/long-run-reminder.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
 import { loadClaudeSdk, type ClaudeSdkModule } from "./sdk-loader.js";
 
-export type ClaudeAgentRunParams = AgentRunParams & {
+type ClaudeAgentRunParams = AgentRunParams & {
   sdk?: ClaudeSdkModule;
 };
 
@@ -36,10 +39,9 @@ export const claudeBackend: AgentBackend = createClaudeBackend();
 async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSessionState): Promise<string | undefined> {
   const sdk = params.sdk ?? (await loadClaudeSdk());
   const abortController = new AbortController();
-  const timeoutMs = params.timeoutMs ?? params.roles.runtime.timeoutMs;
-  const timeout = setTimeout(() => abortController.abort(), timeoutMs);
   const role = params.roles[params.agent];
   const agentName = toAgentName(params.agent);
+  const stopReminder = startLongRunReminder(params, agentName);
 
   try {
     const options = {
@@ -50,6 +52,9 @@ async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSession
       permissionMode: permissionModeForAgent(params),
       allowedTools: allowedToolsForAgent(params),
       disallowedTools: params.roles.runtime.disallowedTools,
+      ...(readableOutputDirectories(params).length > 0
+        ? { additionalDirectories: readableOutputDirectories(params) }
+        : {}),
       systemPrompt: {
         type: "preset",
         preset: "claude_code",
@@ -66,7 +71,9 @@ async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSession
       model: options.model,
       permissionMode: options.permissionMode,
       allowedTools: options.allowedTools,
-      resume: options.resume
+      additionalDirectories: "additionalDirectories" in options ? options.additionalDirectories : undefined,
+      resume: options.resume,
+      structuredOutput: params.outputSchema !== undefined
     });
 
     await params.log.registerAgentSession({
@@ -99,7 +106,7 @@ async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSession
     });
     throw normalizeClaudeError(error);
   } finally {
-    clearTimeout(timeout);
+    stopReminder();
   }
 }
 
@@ -133,18 +140,14 @@ function assertUniqueAgentSession(
   owners.set(sessionId, agent);
 }
 
+/**
+ * 构建发给 Claude 的单轮输入：直接使用 Runtime 给出的任务。
+ *
+ * 角色 prompt 已通过 `systemPrompt.append` 下发；Goal、工作目录和 workspace 已由
+ * `orchestration/prompts.ts` 写进任务，这里不再重复。
+ */
 function buildPrompt(params: ClaudeAgentRunParams): string {
-  return `Goal:
-${params.goal}
-
-Current working directory:
-${params.workingDirectory}
-
-MASPL workspace:
-${params.workspace}
-
-Task:
-${params.task}`;
+  return params.task;
 }
 
 async function appendClaudeTrace(params: ClaudeAgentRunParams, message: unknown, agentName: string): Promise<void> {
@@ -255,18 +258,6 @@ function extractResult(message: unknown): string | undefined {
   return typeof result === "string" ? result : undefined;
 }
 
-function toAgentName(agent: ClaudeAgentRunParams["agent"]): string {
-  switch (agent) {
-    case "supervisor":
-      return "Supervisor Agent";
-    case "builder":
-      return "Builder Agent";
-    case "critic":
-      return "Critic Agent";
-    case "judge":
-      return "Judge Agent";
-  }
-}
 
 function defaultToolsForAgent(agent: ClaudeAgentRunParams["agent"]): string[] {
   if (agent === "supervisor") {
@@ -288,6 +279,16 @@ function permissionModeForAgent(params: ClaudeAgentRunParams): string {
   return resolvePermissionMode(roleFor(params), params.agent);
 }
 
+/**
+ * manifest 模式下 Agent 要按清单里的路径读取历史产出，而产出目录在 cwd 之外。
+ *
+ * 用 `additionalDirectories` 单独放开这一个目录，不动 `permissionMode` 和 `allowedTools`：
+ * 读得到历史，不等于放宽了写权限。
+ */
+function readableOutputDirectories(params: ClaudeAgentRunParams): string[] {
+  return params.roles.runtime.contextMode === "manifest" ? [params.log.outputsDir] : [];
+}
+
 function roleFor(params: ClaudeAgentRunParams) {
   return params.roles[params.agent];
 }
@@ -296,18 +297,12 @@ function normalizeClaudeModel(model: string | undefined): string | undefined {
   return model === "inherit" ? undefined : model;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
+/**
+ * 归一化 Claude SDK 的错误：非 Error 值包装成 Error，权限或沙箱拒绝转成 PermissionBlockedError。
+ *
+ * 运行时长不会触发中止，所以这里不处理超时。
+ */
 function normalizeClaudeError(error: unknown): Error {
-  if (error instanceof Error && error.name === "AbortError") {
-    return new Error("Claude agent timed out.");
-  }
-
-  if (error instanceof Error) {
-    return error;
-  }
-
-  return new Error(String(error));
+  return normalizeBackendError(error);
 }

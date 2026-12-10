@@ -1,8 +1,15 @@
+import { isRecord, toAgentName } from "../backend/agent-name.js";
+import { AgentInterruptedError, normalizeBackendError } from "../backend/errors.js";
+import { startLongRunReminder } from "../backend/long-run-reminder.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
+import type { CodexSandboxMode } from "../types.js";
+import { toCodexOutputSchema } from "./output-schema.js";
 import { loadCodexSdk, type CodexSdkModule } from "./sdk-loader.js";
 
-export type CodexAgentRunParams = AgentRunParams & {
+const codexSandboxEnvVar = "MASPL_CODEX_SANDBOX";
+
+type CodexAgentRunParams = AgentRunParams & {
   sdk?: CodexSdkModule;
 };
 
@@ -16,7 +23,7 @@ type CodexThread = {
 
 type CodexThreadState = {
   thread: CodexThread;
-  sandboxMode: "read-only" | "workspace-write";
+  sandboxMode: CodexSandboxMode;
   networkAccessEnabled: boolean;
 };
 
@@ -70,9 +77,8 @@ async function runCodexAgent(
   getThread: (params: CodexAgentRunParams) => Promise<CodexThread>
 ): Promise<string | undefined> {
   const abortController = new AbortController();
-  const timeoutMs = params.timeoutMs ?? params.roles.runtime.timeoutMs;
-  const timeout = setTimeout(() => abortController.abort(), timeoutMs);
   const agentName = toAgentName(params.agent);
+  const stopReminder = startLongRunReminder(params, agentName);
   const maxTurns = effectiveMaxTurns(params);
 
   try {
@@ -82,10 +88,12 @@ async function runCodexAgent(
       workspace: params.workspace,
       skipGitRepoCheck: true,
       sandboxMode: sandboxForAgent(params),
+      sandboxModeOverride: sandboxModeFromEnv() ?? null,
       approvalPolicy: "on-request",
       networkAccessEnabled: networkAccessForAgent(params),
       model: normalizeModel(roleFor(params).model),
-      maxTurns
+      maxTurns,
+      structuredOutput: params.outputSchema !== undefined
     });
 
     const thread = await getThread(params);
@@ -98,7 +106,8 @@ async function runCodexAgent(
     let finalResult: string | undefined;
     let startedTurns = 0;
     const result = await thread.runStreamed(buildPrompt(params), {
-      signal: abortController.signal
+      signal: abortController.signal,
+      outputSchema: params.outputSchema === undefined ? undefined : toCodexOutputSchema(params.outputSchema)
     });
 
     for await (const event of result.events) {
@@ -118,7 +127,7 @@ async function runCodexAgent(
             summary: `${agentName} reached the Codex turn budget.`,
             output: `Codex agent reached maxTurns (${maxTurns}).`
           });
-          throw new Error(`Codex agent reached maxTurns (${maxTurns}).`);
+          throw new AgentInterruptedError("max-turns", maxTurns, `Codex agent reached maxTurns (${maxTurns}).`);
         }
       }
     }
@@ -134,23 +143,19 @@ async function runCodexAgent(
     });
     throw normalizeCodexError(error);
   } finally {
-    clearTimeout(timeout);
+    stopReminder();
   }
 }
 
+/**
+ * 构建发给 Codex 的单轮输入：角色 prompt 加 Runtime 给出的任务。
+ *
+ * Codex 没有独立的 system prompt，所以角色 prompt 放在任务前面。
+ * Goal、工作目录和 workspace 已由 `orchestration/prompts.ts` 写进任务，这里不再重复。
+ */
 function buildPrompt(params: CodexAgentRunParams): string {
   return `${roleFor(params).prompt}
 
-Goal:
-${params.goal}
-
-Current working directory:
-${params.workingDirectory}
-
-MASPL workspace:
-${params.workspace}
-
-Task:
 ${params.task}`;
 }
 
@@ -297,7 +302,7 @@ function effectiveMaxTurns(params: CodexAgentRunParams): number {
 
 function threadOptionsForAgent(
   params: CodexAgentRunParams,
-  sandboxMode: "read-only" | "workspace-write" = sandboxForAgent(params)
+  sandboxMode: CodexSandboxMode = sandboxForAgent(params)
 ): Record<string, unknown> {
   return {
     workingDirectory: params.workingDirectory,
@@ -309,26 +314,59 @@ function threadOptionsForAgent(
   };
 }
 
-function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): "read-only" | "workspace-write" {
-  return resolvePermissionMode(params.roles[params.agent], params.agent) === "plan" ? "read-only" : "workspace-write";
+function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): CodexSandboxMode {
+  const role = params.roles[params.agent];
+  return sandboxModeFromEnv() ?? role.sandboxMode ??
+    sandboxModeForPermissionMode(resolvePermissionMode(role, params.agent));
+}
+
+/**
+ * Codex 不需要像 Claude 那样额外放开产出目录。
+ *
+ * `read-only` 与 `workspace-write` 都只收窄**写**：前者 entries 为 `[Root: Read]`，后者为
+ * `Root: Read` + 若干可写根，两种模式的 `has_full_disk_read_access` 都是 true。所以 manifest
+ * 清单里 `<workspace>/.maspl/runs/<run-id>/outputs/` 这类 cwd 之外的路径可以直接读。
+ * 依据：`codex-rs/protocol/src/permissions.rs` 的 `read_only()` / `workspace_write_template()`。
+ *
+ * 唯一的例外是 `unreadable_roots` / `unreadable_globs`，但 Runtime 不会配置它们，`codex doctor`
+ * 在默认配置下报 `denied-read rules 0`。
+ */
+function sandboxModeForPermissionMode(permissionMode: string): CodexSandboxMode {
+  if (permissionMode === "plan") {
+    return "read-only";
+  }
+
+  if (permissionMode === "bypassPermissions") {
+    return "danger-full-access";
+  }
+
+  return "workspace-write";
+}
+
+// Hosts without unprivileged user namespaces (containers, some CI images) cannot
+// create the Codex bwrap sandbox at all, so even a read-only role fails to run
+// `cat`. MASPL_CODEX_SANDBOX lets the operator pick a sandbox the host supports;
+// it applies to every agent, so per-role sandbox isolation is reduced to the
+// prompts and the runtime tool allowlist.
+function sandboxModeFromEnv(): CodexSandboxMode | undefined {
+  const raw = process.env[codexSandboxEnvVar]?.trim();
+  if (!raw) {
+    return undefined;
+  }
+
+  if (raw === "read-only" || raw === "workspace-write" || raw === "danger-full-access") {
+    return raw;
+  }
+
+  throw new Error(
+    `${codexSandboxEnvVar} must be one of read-only, workspace-write, danger-full-access, got: ${raw}`
+  );
 }
 
 function networkAccessForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): boolean {
-  return params.agent === "critic" || sandboxForAgent(params) === "workspace-write";
+  return params.agent === "critic" || sandboxForAgent(params) !== "read-only";
 }
 
-function toAgentName(agent: CodexAgentRunParams["agent"]): string {
-  switch (agent) {
-    case "supervisor":
-      return "Supervisor Agent";
-    case "builder":
-      return "Builder Agent";
-    case "critic":
-      return "Critic Agent";
-    case "judge":
-      return "Judge Agent";
-  }
-}
 
 function normalizeItemStatus(status: unknown, fallback: "running" | "completed"): "running" | "completed" | "failed" {
   if (status === "completed") return "completed";
@@ -360,18 +398,10 @@ function isTurnStarted(event: unknown): boolean {
   return isRecord(event) && event.type === "turn.started";
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
 
+/**
+ * 把 Codex SDK 抛出的非 Error 值包装成 Error；运行时长不会触发中止，所以这里不处理超时。
+ */
 function normalizeCodexError(error: unknown): Error {
-  if (error instanceof Error && error.name === "AbortError") {
-    return new Error("Codex agent timed out.");
-  }
-
-  if (error instanceof Error) {
-    return error;
-  }
-
-  return new Error(String(error));
+  return normalizeBackendError(error);
 }

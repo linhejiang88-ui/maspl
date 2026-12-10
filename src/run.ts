@@ -5,7 +5,7 @@ import { getBackends } from "./backend/index.js";
 import { loadRolesConfig } from "./config/roles.js";
 import { createSessionLog } from "./logging/session-log.js";
 import { runOrchestration } from "./orchestration/loop.js";
-import { createCliAskHuman, createLoggedAskHuman } from "./tools/ask-human.js";
+import { createRuntimeAskHuman } from "./tools/ask-human.js";
 import type { RunOptions, RunResult } from "./types.js";
 
 export async function runMaspl(options: RunOptions): Promise<RunResult> {
@@ -26,19 +26,17 @@ export async function runMaspl(options: RunOptions): Promise<RunResult> {
     goal: options.goal
   });
   const backends = getBackends();
-  const askHuman = createLoggedAskHuman({
-    askHuman: createCliAskHuman(),
-    log
-  });
+  const autoPassHuman = options.autoPassHuman ?? roles.runtime.autoPassHuman;
+  const askHuman = createRuntimeAskHuman({ autoPassHuman, log });
 
   await log.appendEvent("Runtime", {
     taskName,
-    backendOverride: options.backend,
+    autoPassHuman,
     agentBackends: {
-      supervisor: options.backend ?? roles.supervisor.backend,
-      builder: options.backend ?? roles.builder.backend,
-      critic: options.backend ?? roles.critic.backend,
-      judge: options.backend ?? roles.judge.backend
+      supervisor: roles.supervisor.backend,
+      builder: roles.builder.backend,
+      critic: roles.critic.backend,
+      judge: roles.judge.backend
     },
     workspace,
     workingDirectory,
@@ -48,7 +46,6 @@ export async function runMaspl(options: RunOptions): Promise<RunResult> {
 
   const result = await runOrchestration({
     backends,
-    backendOverride: options.backend,
     goal: options.goal,
     workspace,
     workingDirectory,
@@ -56,7 +53,8 @@ export async function runMaspl(options: RunOptions): Promise<RunResult> {
     log,
     askHuman,
     maxTurns: options.maxTurns,
-    timeoutMs: options.timeoutMs
+    timeoutMs: options.timeoutMs,
+    autoPassHuman
   });
 
   return {

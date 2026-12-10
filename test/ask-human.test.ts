@@ -2,10 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { select, text } from "@clack/prompts";
 import {
   buildSelectChoices,
+  createAutoPassAskHuman,
   createCliAskHuman,
   createLoggedAskHuman,
+  createRuntimeAskHuman,
   formatHumanPrompt,
-  parseHumanQuestionBlocks
+  parseHumanQuestionBlocks,
+  resolveAutoPassAnswer
 } from "../src/tools/ask-human.js";
 
 const cancelSymbol = Symbol("cancel");
@@ -263,5 +266,158 @@ Answer: 报告 + 表格附录：兼顾阅读和结构化复用。`);
       askHuman(`请选择调研目的：
 1. 择校`)
     ).resolves.toBe("");
+  });
+});
+
+describe("createAutoPassAskHuman", () => {
+  it("answers with the Default if blank assumption without prompting", async () => {
+    const askHuman = createAutoPassAskHuman();
+
+    const answer = await askHuman(`The Judge needs a decision.
+1. Approve offline eval as final acceptance.
+2. Require the real API full eval.
+Default if blank: Require the real API full eval.`);
+
+    expect(answer).toContain("AUTO-PASS: Require the real API full eval.");
+    expect(answer).toContain("do not ask the same question again");
+    expect(mockedSelect).not.toHaveBeenCalled();
+    expect(mockedText).not.toHaveBeenCalled();
+  });
+
+  it("resolves a numbered default to the matching option", () => {
+    const answer = resolveAutoPassAnswer(`请选择调研目的：
+1. 择校
+2. 政策了解
+3. 行业研究
+Default if blank：3`);
+
+    expect(answer).toContain("AUTO-PASS: 行业研究");
+  });
+
+  it("answers from the headed option list instead of an earlier numbered preamble", () => {
+    const answer = resolveAutoPassAnswer(`确认启动循环（Human gate: start）。以下是我准备据以派发第一轮 Builder 的约定。
+
+1) 标签集：封闭 8 类，每条文本恰好一个标签。
+2) 验收线：macro-F1 >= 0.85。
+3) 数据可见性：Builder 只读 train.csv。
+
+选项：
+  1. 批准，按上述全部默认开始派发 Builder v1（Default if blank）
+  2. 批准但调整验收线
+  3. 其他修改
+
+影响：选 1 最快。留空视为选项 1。`);
+
+    expect(answer).toContain("AUTO-PASS: 批准，按上述全部默认开始派发 Builder v1");
+    expect(answer).not.toContain("标签集：封闭 8 类");
+  });
+
+  it("reads an inline option list and a 留空默认 line that points at an option", () => {
+    const question = `【启动确认 · Human gate: start】请确认以下范围后开始：
+
+1) 标签集(封闭 8 类):伤心、关心、厌恶、平静、开心、惊讶、生气、疑问。
+2) 数据可见性:Builder 只读 data/train.csv；Critic 用 Builder 给出的 ENTRY_COMMAND 在全量 data/eval.csv 上评测并出结构化 JSON；data/dev.csv 全程封存,只供 Human 抽验,任何 Worker 不读、不打分、也不参与裁决。
+
+请选择(可留空):1. 批准按以上开始;2. 改验收线(回复"2 <数值>");3. 停止本次 run。
+
+留空默认:视为选项 1(批准按上述范围开始,验收线 0.85)。`;
+
+    expect(formatHumanPrompt(question).options).toEqual([
+      "批准按以上开始",
+      '改验收线(回复"2 <数值>")',
+      "停止本次 run。"
+    ]);
+    expect(resolveAutoPassAnswer(question)).toContain("AUTO-PASS: 批准按以上开始");
+  });
+
+    it("resolves a 留空视为选项 N default to the matching option", () => {
+    const answer = resolveAutoPassAnswer(`是否放宽验收线？
+
+1. 保持 0.85
+2. 放宽到 0.80
+3. 停止并采纳当前版本
+
+留空视为选项 2。`);
+
+    expect(answer).toContain("AUTO-PASS: 放宽到 0.80");
+  });
+
+  it("keeps numbered preamble lines out of the selectable options", () => {
+    const prompt = formatHumanPrompt(`请确认范围。
+
+1) 只用 train.csv
+2) dev.csv 封存
+
+选项：
+1. 批准
+2. 修改`);
+
+    expect(prompt.options).toEqual(["批准", "修改"]);
+    expect(prompt.text).toContain("1) 只用 train.csv");
+  });
+
+  it("reads defaultIfBlank from a Judge JSON payload", () => {
+    const question = `{"decision":"NEED_HUMAN","reason":"target unclear","question":"Which target?","options":["1. web","2. cli"],"defaultIfBlank":"cli","instructionToSupervisor":"Ask the human before continuing."}`;
+
+    expect(resolveAutoPassAnswer(question)).toContain("AUTO-PASS: cli");
+  });
+
+  it("falls back to the first option and then to a generic assumption", () => {
+    expect(resolveAutoPassAnswer("Which target?\n1. web\n2. cli")).toContain("AUTO-PASS: web");
+    expect(resolveAutoPassAnswer("Please clarify the scope.")).toContain(
+      "Proceed with the Supervisor's current plan and stated assumptions."
+    );
+  });
+
+  it("answers every question block in one pass", () => {
+    const answer = resolveAutoPassAnswer(`1. Which dataset?
+- train
+- eval
+Default if blank: train
+
+2. Which metric?
+- f1
+- accuracy
+Default if blank: f1`);
+
+    expect(answer).toContain("Answer: train");
+    expect(answer).toContain("Answer: f1");
+    expect(answer).toContain("AUTO-PASS");
+  });
+
+  it("logs auto-pass traces instead of human answers", async () => {
+    const traces: Array<{ summary: string; metadata?: unknown }> = [];
+    const askHuman = createLoggedAskHuman({
+      askHuman: createAutoPassAskHuman(),
+      mode: "auto-pass",
+      log: {
+        appendEvent: async () => {},
+        appendTrace: async (entry) => {
+          traces.push(entry);
+        }
+      }
+    });
+
+    await expect(askHuman("Which target?\n1. web\nDefault if blank: web")).resolves.toContain("AUTO-PASS: web");
+    expect(traces.map((trace) => trace.summary)).toEqual([
+      "Supervisor requested human input; Runtime auto-passed it.",
+      "Runtime continued with the auto-passed default answer."
+    ]);
+    expect(JSON.stringify(traces)).toContain("autoPass");
+  });
+
+  it("never opens a prompt when the runtime switch is on", async () => {
+    const askHuman = createRuntimeAskHuman({
+      autoPassHuman: true,
+      log: { appendEvent: async () => {}, appendTrace: async () => {} }
+    });
+
+    await expect(
+      askHuman(`Approve the reduced acceptance standard?
+1. Approve offline eval.
+2. Require the real API full eval.`)
+    ).resolves.toContain("AUTO-PASS: Approve offline eval.");
+    expect(mockedSelect).not.toHaveBeenCalled();
+    expect(mockedText).not.toHaveBeenCalled();
   });
 });

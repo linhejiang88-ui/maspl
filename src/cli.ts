@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { Command } from "commander";
-import { defaultRolesYaml } from "./config/default-roles.js";
 import { runMaspl } from "./run.js";
-import type { BackendName } from "./types.js";
 
 const program = new Command();
 
@@ -14,41 +10,34 @@ program
   .version("0.1.0");
 
 program
-  .command("init-roles")
-  .description("Create a default agentroles.yaml")
-  .option("-o, --output <path>", "output path", "agentroles.yaml")
-  .action(async (options: { output: string }) => {
-    const outputPath = path.resolve(options.output);
-    await mkdir(path.dirname(outputPath), { recursive: true });
-    await writeFile(outputPath, defaultRolesYaml, { encoding: "utf8", flag: "wx" });
-    console.log(`Created ${outputPath}`);
-  });
-
-program
   .command("run")
   .description("Run one AI Native self-play session")
   .requiredOption("-t, --task-name <task_name>", "unique task name recorded in the MASPL run")
   .requiredOption("-g, --goal <goal>", "goal for the Supervisor Agent")
   .option("-r, --roles <path>", "agentroles.yaml path", "agentroles.yaml")
-  .option("-b, --backend <backend>", "override all agent backends: claude or codex", parseBackend)
   .option("--max-turns <number>", "override runtime max turns", parsePositiveInt)
-  .option("--timeout-ms <number>", "override runtime timeout in milliseconds", parsePositiveInt)
+  .option(
+    "--timeout-ms <number>",
+    "override the long-run reminder interval in milliseconds (logs a reminder, never stops an agent)",
+    parsePositiveInt
+  )
+  .option("--auto-pass-human", "do not interrupt for NEED_HUMAN: answer with the default assumption and keep running")
   .action(
     async (options: {
       taskName: string;
       goal: string;
       roles: string;
-      backend?: BackendName;
       maxTurns?: number;
       timeoutMs?: number;
+      autoPassHuman?: boolean;
     }) => {
       const result = await runMaspl({
         taskName: options.taskName,
         goal: options.goal,
         rolesPath: options.roles,
-        backend: options.backend,
         maxTurns: options.maxTurns,
-        timeoutMs: options.timeoutMs
+        timeoutMs: options.timeoutMs,
+        autoPassHuman: options.autoPassHuman
       });
 
       console.log(`Run ${result.runId} finished.`);
@@ -80,9 +69,3 @@ function parsePositiveInt(value: string): number {
   return parsed;
 }
 
-function parseBackend(value: string): BackendName {
-  if (value === "claude" || value === "codex") {
-    return value;
-  }
-  throw new Error(`Expected backend to be claude or codex, got: ${value}`);
-}

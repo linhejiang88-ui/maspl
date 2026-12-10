@@ -2,6 +2,9 @@
 node_modules/
 .pnpm-store/
 
+.workbuddy
+.kiro
+
 # Lockfile policy: repo standard is pnpm-lock.yaml, block accidental npm installs
 package-lock.json
 yarn.lock
@@ -21,6 +24,11 @@ __pycache__/
 # MASPL runtime artifacts
 .maspl/
 /result.md
+
+# Example deliverables: code/ is produced by running the example; keep it out of git,
+# regenerate with train.py
+examples/**/code/
+*.safetensors
 
 # Logs
 *.log

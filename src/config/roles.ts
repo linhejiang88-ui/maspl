@@ -20,13 +20,17 @@ const permissionModeSchema = z.enum([
   "plan"
 ]);
 
+const codexSandboxModeSchema = z.enum(["read-only", "workspace-write", "danger-full-access"]);
+
 const agentRoleSchema = z.object({
   prompt: z.string().min(1, "prompt is required"),
   backend: z.enum(["claude", "codex"]).optional(),
   model: z.string().min(1).optional(),
   maxTurns: z.number().int().positive().optional(),
   tools: z.array(z.string().min(1)).optional(),
-  permissionMode: permissionModeSchema.optional()
+  permissionMode: permissionModeSchema.optional(),
+  sandboxMode: codexSandboxModeSchema.optional(),
+  outputSchema: z.record(z.string(), z.unknown()).optional()
 });
 
 const rolesConfigSchema = z.object({
@@ -59,7 +63,7 @@ const rolesConfigSchema = z.object({
     .optional(),
   runtime: z
     .object({
-      backend: z.enum(["claude", "codex"]).default("claude"),
+      backend: z.enum(["claude", "codex"]).default("codex"),
       timeoutMs: z.number().int().positive().default(1_800_000),
       maxTurns: z.number().int().positive().default(30),
       allowedTools: z.array(z.string().min(1)).default([
@@ -71,10 +75,14 @@ const rolesConfigSchema = z.object({
         "MultiEdit",
         "Write"
       ]),
-      disallowedTools: z.array(z.string().min(1)).default([])
+      disallowedTools: z.array(z.string().min(1)).default([]),
+      autoPassHuman: z.boolean().default(false),
+      requireUpstreamOutput: z.boolean().default(false),
+      contextMode: z.enum(["full", "manifest"]).default("full"),
+      manifestRecentK: z.number().int().positive().default(3)
     })
     .default({
-      backend: "claude",
+      backend: "codex",
       timeoutMs: 1_800_000,
       maxTurns: 30,
       allowedTools: [
@@ -86,7 +94,11 @@ const rolesConfigSchema = z.object({
         "MultiEdit",
         "Write"
       ],
-      disallowedTools: []
+      disallowedTools: [],
+      autoPassHuman: false,
+      requireUpstreamOutput: false,
+      contextMode: "full",
+      manifestRecentK: 3
     })
 });
 
@@ -148,27 +160,16 @@ function normalizeRolesConfig(config: ParsedRolesConfig, source: string): RolesC
           ...config.reviewer,
           description: "Judges whether Builder output satisfies the goal given Critic feedback.",
           prompt:
-            `You are the Judge Agent. Compare the goal, Builder output, and Critic feedback. Decide exactly one:
-SATISFIED
-Reason: <non-empty reason>
+            `You are the Judge Agent. Compare the goal, Builder output, and Critic feedback. Decide exactly one and respond with a single JSON object:
+{"decision":"SATISFIED","reason":"<non-empty reason>"}
 
 OR
 
-NOT_SATISFIED
-Reason: <why the goal or plan is not satisfied>
-Modification direction: <what must change and why>
-Instruction to Supervisor: <specific next instruction>
+{"decision":"NOT_SATISFIED","reason":"<why the goal or plan is not satisfied>","modificationDirection":"<what must change and why>","instructionToSupervisor":"<specific next instruction>"}
 
 OR
 
-NEED_HUMAN
-Reason: <why human judgment is required>
-Question: <blocking question>
-Options:
-1. <option and impact>
-2. <option and impact>
-Default if blank: <default assumption>
-Instruction to Supervisor: Ask the human before continuing.`
+{"decision":"NEED_HUMAN","reason":"<why human judgment is required>","question":"<blocking question>","options":["1. <option and impact>","2. <option and impact>"],"defaultIfBlank":"<default assumption>","instructionToSupervisor":"Ask the human before continuing."}`
         }
       : undefined);
 
@@ -189,7 +190,7 @@ Instruction to Supervisor: Ask the human before continuing.`
     version: config.version,
     supervisor: withDefaultBackend(supervisor!, "codex"),
     builder: withDefaultBackend(builder!, "codex"),
-    critic: withDefaultBackend(critic!, "claude"),
+    critic: withDefaultBackend(critic!, "codex"),
     judge: withDefaultBackend(judge!, "codex"),
     runtime: config.runtime
   };

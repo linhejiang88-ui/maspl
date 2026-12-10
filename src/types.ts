@@ -5,6 +5,8 @@ export type PermissionMode =
   | "bypassPermissions"
   | "plan";
 
+export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+
 export type AgentRole = {
   prompt: string;
   backend?: BackendName;
@@ -12,11 +14,18 @@ export type AgentRole = {
   maxTurns?: number;
   tools?: string[];
   permissionMode?: PermissionMode;
+  sandboxMode?: CodexSandboxMode;
+  outputSchema?: Record<string, unknown>;
 };
 
-export type NamedAgentRole = AgentRole & {
+type NamedAgentRole = AgentRole & {
   description: string;
 };
+
+export type BackendName = "claude" | "codex";
+
+/** 历史产出的渲染方式：`full` 全文，`manifest` 清单 + 按需读文件。 */
+export type ContextMode = "full" | "manifest";
 
 export type RolesConfig = {
   version: number;
@@ -30,19 +39,21 @@ export type RolesConfig = {
     maxTurns: number;
     allowedTools: string[];
     disallowedTools: string[];
+    autoPassHuman: boolean;
+    requireUpstreamOutput: boolean;
+    contextMode: ContextMode;
+    manifestRecentK: number;
   };
 };
-
-export type BackendName = "claude" | "codex";
 
 export type RunOptions = {
   taskName: string;
   goal: string;
   workingDirectory?: string;
   rolesPath: string;
-  backend?: BackendName;
   maxTurns?: number;
   timeoutMs?: number;
+  autoPassHuman?: boolean;
 };
 
 export type RunResult = {

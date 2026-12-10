@@ -1,11 +1,13 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { AgentInterruptedError, PermissionBlockedError } from "../src/backend/errors.js";
 import type { AgentBackend, AgentRunParams } from "../src/backend/types.js";
-import { defaultRolesYaml } from "../src/config/default-roles.js";
+import { defaultRolesYaml } from "./helpers/default-roles.js";
 import { parseRolesConfig } from "../src/config/roles.js";
 import { createSessionLog } from "../src/logging/session-log.js";
 import { runOrchestration } from "../src/orchestration/loop.js";
+import { createAutoPassAskHuman, createRuntimeAskHuman } from "../src/tools/ask-human.js";
 
 type Call = { agent: string; task: string };
 
@@ -13,7 +15,9 @@ describe("runOrchestration", () => {
   it("uses per-agent backends from roles config", async () => {
     const workspace = path.join("/private/tmp", `maspl-loop-agent-backends-${process.pid}`);
     await mkdir(workspace, { recursive: true });
-    const roles = parseRolesConfig(defaultRolesYaml);
+    const roles = parseRolesConfig(
+      defaultRolesYaml.replace("critic:\n  backend: codex", "critic:\n  backend: claude")
+    );
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-agent-backends-test" });
     const calls: Array<{ backend: string; agent: string }> = [];
 
@@ -92,47 +96,6 @@ describe("runOrchestration", () => {
     expect(calls).toHaveLength(3);
   });
 
-  it("allows backend option to override per-agent backend config", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-backend-override-${process.pid}`);
-    await mkdir(workspace, { recursive: true });
-    const roles = parseRolesConfig(defaultRolesYaml);
-    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-backend-override-test" });
-    const calls: Array<{ backend: string; agent: string }> = [];
-
-    const codexBackend: AgentBackend = {
-      name: "codex",
-      async runAgent(params: AgentRunParams) {
-        calls.push({ backend: "codex", agent: params.agent });
-        if (calls.length === 1) return "NEXT_AGENT: critic\nTASK:\nReview something.";
-        return "NEXT_AGENT: done\nTASK:\nAll done.";
-      }
-    };
-    const claudeBackend: AgentBackend = {
-      name: "claude",
-      async runAgent(params: AgentRunParams) {
-        calls.push({ backend: "claude", agent: params.agent });
-        return "unexpected";
-      }
-    };
-
-    const result = await runOrchestration({
-      backends: { claude: claudeBackend, codex: codexBackend },
-      backendOverride: "codex",
-      goal: "test",
-      workspace,
-      roles,
-      log,
-      askHuman: async () => "unused"
-    });
-
-    expect(result).toBe("All done.");
-    expect(calls).toEqual([
-      { backend: "codex", agent: "supervisor" },
-      { backend: "codex", agent: "critic" },
-      { backend: "codex", agent: "supervisor" }
-    ]);
-  });
-
   it("lets Supervisor choose each next agent and task", async () => {
     const workspace = path.join("/private/tmp", `maspl-loop-${process.pid}`);
     await mkdir(workspace, { recursive: true });
@@ -155,7 +118,7 @@ describe("runOrchestration", () => {
         if (params.agent === "supervisor" && calls.length === 5) {
           return "NEXT_AGENT: judge\nTASK:\nJudge Builder and Critic.";
         }
-        if (params.agent === "judge") return "SATISFIED\nReason: done.";
+        if (params.agent === "judge") return '{"decision":"SATISFIED","reason":"Builder and Critic outputs are complete."}';
         return "NEXT_AGENT: done\nTASK:\nAll done.";
       }
     };
@@ -347,7 +310,7 @@ describe("runOrchestration", () => {
         if (params.agent === "supervisor" && calls.length === 5) {
           return "NEXT_AGENT: judge\nTASK:\nJudge the result.";
         }
-        if (params.agent === "judge") return "SATISFIED\nReason: Critic reported a passing verification run.";
+        if (params.agent === "judge") return '{"decision":"SATISFIED","reason":"Critic reported a passing verification run."}';
         return "NEXT_AGENT: done\nTASK:\nShipped the change.";
       }
     };
@@ -382,7 +345,7 @@ describe("runOrchestration", () => {
       name: "fake",
       async runAgent(params: AgentRunParams) {
         if (params.agent === "builder") {
-          throw new Error("operation not permitted: sandbox denied the write");
+          throw new PermissionBlockedError("operation not permitted: sandbox denied the write");
         }
         if (params.task.includes("PERMISSION_BLOCKED")) {
           return "NEXT_AGENT: done\nTASK:\nFinished with the permission risk stated.";
@@ -405,6 +368,68 @@ describe("runOrchestration", () => {
     const content = await readFile(log.path, "utf8");
     expect(content).toContain("PERMISSION_BLOCKED");
     expect(content).not.toContain("Runtime blocked finalization");
+  });
+
+  it("returns control to the Supervisor when an agent hits its turn budget", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-max-turns-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-max-turns-test" });
+    const supervisorTasks: string[] = [];
+    let builderCalls = 0;
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        if (params.agent === "builder") {
+          builderCalls += 1;
+          if (builderCalls === 1) {
+            throw new AgentInterruptedError("max-turns", 45, "Codex agent reached maxTurns (45).");
+          }
+          return "Training finished; model written to code/v1/model.";
+        }
+        supervisorTasks.push(params.task);
+        if (supervisorTasks.length === 1) {
+          return "NEXT_AGENT: builder\nTASK:\nTrain v1.";
+        }
+        if (supervisorTasks.length === 2) {
+          return "NEXT_AGENT: builder\nTASK:\nCheck the running training and continue from it.";
+        }
+        return "NEXT_AGENT: done\nTASK:\nFinished after the interruption.";
+      }
+    };
+
+    const result = await runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" });
+
+    expect(result).toBe("Finished after the interruption.");
+    expect(builderCalls).toBe(2);
+    expect(supervisorTasks[1]).toContain("AGENT_INTERRUPTED");
+    expect(supervisorTasks[1]).toContain("reached the turn budget of 45 (maxTurns)");
+    expect(supervisorTasks[1]).toContain("may still be running");
+
+    const content = await readFile(log.path, "utf8");
+    expect(content).toContain("Builder Agent was interrupted (max-turns) and returned control to Supervisor.");
+  });
+
+  it("still ends the run on an unrecoverable backend error", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-fatal-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-fatal-test" });
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        if (params.agent === "builder") {
+          throw new Error("backend crashed");
+        }
+        return "NEXT_AGENT: builder\nTASK:\nTrain v1.";
+      }
+    };
+
+    await expect(
+      runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" })
+    ).rejects.toThrow("backend crashed");
   });
 
   it("forwards the Supervisor human question to askHuman unchanged", async () => {
@@ -464,7 +489,7 @@ describe("runOrchestration", () => {
         if (params.agent === "supervisor" && calls.length === 1) {
           return "NEXT_AGENT: judge\nTASK:\nJudge the result.";
         }
-        if (params.agent === "judge") return "SATISFIED";
+        if (params.agent === "judge") return '{"decision":"SATISFIED"}';
         return "NEXT_AGENT: done\nTASK:\nStopped after invalid Judge output.";
       }
     };
@@ -479,6 +504,7 @@ describe("runOrchestration", () => {
     });
 
     expect(result).toBe("Stopped after invalid Judge output.");
+    expect(calls.filter((call) => call.agent === "judge")).toHaveLength(2);
 
     const content = await readFile(log.path, "utf8");
     expect(content).toContain("Runtime blocked Judge approval");
@@ -489,12 +515,12 @@ describe("runOrchestration", () => {
     const cases: Array<{ name: string; output: string; missing: string }> = [
       {
         name: "not-satisfied",
-        output: "NOT_SATISFIED\nReason: the metric run is missing.",
+        output: '{"decision":"NOT_SATISFIED","reason":"the metric run is missing."}',
         missing: "Modification direction"
       },
       {
         name: "need-human",
-        output: "NEED_HUMAN\nReason: scope is unclear.\nQuestion: Which dataset?",
+        output: '{"decision":"NEED_HUMAN","reason":"scope is unclear.","question":"Which dataset?"}',
         missing: "Options"
       }
     ];
@@ -553,14 +579,17 @@ describe("runOrchestration", () => {
           return "NEXT_AGENT: judge\nTASK:\nJudge the result.";
         }
         if (params.agent === "judge") {
-          return `NEED_HUMAN
-Reason: acceptance standard is unclear.
-Question: Approve the offline eval standard?
-Options:
-1. Approve offline eval as final acceptance.
-2. Require the real API full eval.
-Default if blank: Require the real API full eval.
-Instruction to Supervisor: Ask the human before continuing.`;
+          return JSON.stringify({
+            decision: "NEED_HUMAN",
+            reason: "acceptance standard is unclear.",
+            question: "Approve the offline eval standard?",
+            options: [
+              "1. Approve offline eval as final acceptance.",
+              "2. Require the real API full eval."
+            ],
+            defaultIfBlank: "Require the real API full eval.",
+            instructionToSupervisor: "Ask the human before continuing."
+          });
         }
         if (params.agent === "supervisor" && calls.length === 3) {
           return "NEXT_AGENT: human\nTASK:\nThe Judge needs a decision.\n1. Approve offline eval as final acceptance.\n2. Require the real API full eval.\nDefault if blank: Require the real API full eval.";
@@ -590,11 +619,11 @@ Instruction to Supervisor: Ask the human before continuing.`;
     expect(content).not.toContain("Runtime blocked Judge approval");
   });
 
-  it("blocks Critic approval that treats offline metrics as acceptance evidence", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-critic-offline-metric-${process.pid}`);
+  it("auto-passes a human dispatch so NEED_HUMAN does not interrupt the run", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-auto-pass-human-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
-    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-critic-offline-metric-test" });
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-auto-pass-human-test" });
     const calls: Call[] = [];
 
     const backend: AgentBackend = {
@@ -602,86 +631,138 @@ Instruction to Supervisor: Ask the human before continuing.`;
       async runAgent(params: AgentRunParams) {
         calls.push({ agent: params.agent, task: params.task });
         if (params.agent === "supervisor" && calls.length === 1) {
-          return "NEXT_AGENT: critic\nTASK:\nReview the eval result. 不要调用真实 API。";
+          return "NEXT_AGENT: human\nTASK:\nThe Judge needs a decision.\n1. Approve offline eval as final acceptance.\n2. Require the real API full eval.\nDefault if blank: Require the real API full eval.";
+        }
+        if (params.agent === "supervisor") {
+          return "NEXT_AGENT: done\nTASK:\nFinished with the auto-passed acceptance standard.";
+        }
+        return "agent output";
+      }
+    };
+
+    const result = await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      autoPassHuman: true,
+      askHuman: createAutoPassAskHuman()
+    });
+
+    expect(result).toBe("Finished with the auto-passed acceptance standard.");
+    expect(calls.map((call) => call.agent)).toEqual(["supervisor", "supervisor"]);
+    expect(calls[0]?.task).toContain("Human input is auto-passed in this run");
+    expect(calls[1]?.task).toContain("AUTO-PASS: Require the real API full eval.");
+  });
+
+  it("keeps the interactive human wording when auto-pass is off", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-human-interactive-wording-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({
+      workspace,
+      goal: "test",
+      runId: "loop-human-interactive-wording-test"
+    });
+    const tasks: string[] = [];
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        tasks.push(params.task);
+        return "NEXT_AGENT: done\nTASK:\nAll done.";
+      }
+    };
+
+    await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      askHuman: createAutoPassAskHuman()
+    });
+
+    expect(tasks[0]).toContain("When Human input is required, include the blocking question");
+    expect(tasks[0]).not.toContain("auto-passed");
+  });
+
+  it("blocks a Critic dispatch that has no Builder output to review", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-critic-without-builder-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(
+      defaultRolesYaml.replace("requireUpstreamOutput: false", "requireUpstreamOutput: true")
+    );
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-critic-without-builder-test" });
+    const calls: Call[] = [];
+    const supervisorAnswers = [
+      '{"nextAgent":"critic","task":"Review examples/demo/code/v1 ENTRY_COMMAND output."}',
+      '{"nextAgent":"builder","task":"Build v1."}',
+      '{"nextAgent":"critic","task":"Review examples/demo/code/v1 ENTRY_COMMAND output."}',
+      '{"nextAgent":"done","task":"All done."}'
+    ];
+    const answered: Record<string, number> = {};
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        calls.push({ agent: params.agent, task: params.task });
+        if (params.agent === "supervisor") {
+          const index = answered.supervisor ?? 0;
+          answered.supervisor = index + 1;
+          return supervisorAnswers[index] ?? '{"nextAgent":"done","task":"All done."}';
+        }
+        if (params.agent === "builder") {
+          return "VERSION: examples/demo/code/v1\nENTRY_COMMAND: python v1/predict.py";
+        }
+        return "Critic: no blocking findings.";
+      }
+    };
+
+    const result = await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      askHuman: async () => "unused"
+    });
+
+    expect(result).toBe("All done.");
+    expect(calls.map((call) => call.agent)).toEqual([
+      "supervisor",
+      "supervisor",
+      "builder",
+      "supervisor",
+      "critic",
+      "supervisor"
+    ]);
+
+    const blocked = await readFile(log.path, "utf8");
+    expect(blocked).toContain("Runtime blocked the Critic dispatch");
+    expect(blocked).toContain("do not invent upstream agent output");
+    expect(calls[1]?.task).toContain("Runtime blocked the Critic dispatch");
+  });
+
+  it("dispatches Critic before Builder when requireUpstreamOutput is off", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-critic-upstream-off-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-critic-upstream-off-test" });
+    const calls: Call[] = [];
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        calls.push({ agent: params.agent, task: params.task });
+        if (params.agent === "supervisor" && calls.length === 1) {
+          return '{"nextAgent":"critic","task":"Review the existing repository state."}';
         }
         if (params.agent === "critic") {
-          return "Verdict: APPROVE。offline --no-api validation passes; 目标为 overall_metric >= 0.9。";
+          return "Critic: baseline findings.";
         }
-        return "NEXT_AGENT: done\nTASK:\nStopped after invalid metric evidence.";
-      }
-    };
-
-    const result = await runOrchestration({
-      backend,
-      goal: "test",
-      workspace,
-      roles,
-      log,
-      askHuman: async () => "unused"
-    });
-
-    expect(result).toBe("Stopped after invalid metric evidence.");
-
-    const content = await readFile(log.path, "utf8");
-    expect(content).toContain("VALIDATION_BLOCKED");
-    expect(content).toContain("real external API against the full eval set");
-  });
-
-  it("blocks Builder output that reports offline metric success", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-builder-offline-metric-${process.pid}`);
-    await mkdir(workspace, { recursive: true });
-    const roles = parseRolesConfig(defaultRolesYaml);
-    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-builder-offline-metric-test" });
-    const calls: Call[] = [];
-
-    const backend: AgentBackend = {
-      name: "fake",
-      async runAgent(params: AgentRunParams) {
-        calls.push({ agent: params.agent, task: params.task });
-        if (params.agent === "supervisor" && calls.length === 1) {
-          return "NEXT_AGENT: builder\nTASK:\nReach overall_metric >= 0.9 on the eval set.";
-        }
-        if (params.agent === "builder") {
-          return "Ran the fallback --no-api eval and reported overall_metric=0.93.";
-        }
-        return "NEXT_AGENT: done\nTASK:\nStopped after the offline metric claim.";
-      }
-    };
-
-    const result = await runOrchestration({
-      backend,
-      goal: "test",
-      workspace,
-      roles,
-      log,
-      askHuman: async () => "unused"
-    });
-
-    expect(result).toBe("Stopped after the offline metric claim.");
-
-    const content = await readFile(log.path, "utf8");
-    expect(content).toContain("VALIDATION_BLOCKED");
-    expect(content).toContain("overall_metric=0.93");
-  });
-
-  it("blocks metric success that is only estimated", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-estimated-metric-${process.pid}`);
-    await mkdir(workspace, { recursive: true });
-    const roles = parseRolesConfig(defaultRolesYaml);
-    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-estimated-metric-test" });
-    const calls: Call[] = [];
-
-    const backend: AgentBackend = {
-      name: "fake",
-      async runAgent(params: AgentRunParams) {
-        calls.push({ agent: params.agent, task: params.task });
-        if (params.agent === "supervisor" && calls.length === 1) {
-          return "NEXT_AGENT: builder\nTASK:\nOptimize overall_metric to 0.9.";
-        }
-        if (params.agent === "builder") {
-          return "分析认为优化后 overall_metric=0.93，预计可以达到 0.9 目标。";
-        }
-        return "NEXT_AGENT: done\nTASK:\nStopped after estimated metric evidence.";
+        return '{"nextAgent":"done","task":"All done."}';
       }
     };
 
@@ -694,45 +775,8 @@ Instruction to Supervisor: Ask the human before continuing.`;
       askHuman: async () => "unused"
     });
 
-    const content = await readFile(log.path, "utf8");
-    expect(content).toContain("VALIDATION_BLOCKED");
-    expect(content).toContain("分析认为优化后 overall_metric=0.93");
-  });
-
-  it("does not block output that rejects weak metric evidence", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-weak-metric-rejected-${process.pid}`);
-    await mkdir(workspace, { recursive: true });
-    const roles = parseRolesConfig(defaultRolesYaml);
-    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-weak-metric-rejected-test" });
-    const calls: Call[] = [];
-
-    const backend: AgentBackend = {
-      name: "fake",
-      async runAgent(params: AgentRunParams) {
-        calls.push({ agent: params.agent, task: params.task });
-        if (params.agent === "supervisor" && calls.length === 1) {
-          return "NEXT_AGENT: critic\nTASK:\nReview the eval claim.";
-        }
-        if (params.agent === "critic") {
-          return "抽样 F1=0.71 不能视为达标，必须调用真实 API 跑全量 eval 才能验收。";
-        }
-        return "NEXT_AGENT: done\nTASK:\nCritic rejected the weak evidence.";
-      }
-    };
-
-    const result = await runOrchestration({
-      backend,
-      goal: "test",
-      workspace,
-      roles,
-      log,
-      askHuman: async () => "unused"
-    });
-
-    expect(result).toBe("Critic rejected the weak evidence.");
-
-    const content = await readFile(log.path, "utf8");
-    expect(content).not.toContain("VALIDATION_BLOCKED");
+    expect(calls.map((call) => call.agent)).toEqual(["supervisor", "critic", "supervisor"]);
+    expect(await readFile(log.path, "utf8")).not.toContain("Runtime blocked the Critic dispatch");
   });
 
   it("hands clarification blocks back to Supervisor for human choice", async () => {
@@ -810,7 +854,7 @@ Default if blank: cli`;
           return "NEXT_AGENT: builder\nTASK:\nWrite protected file.";
         }
         if (params.agent === "builder") {
-          throw new Error("permission denied: write protected file requires approval");
+          throw new PermissionBlockedError("permission denied: write protected file requires approval");
         }
         if (params.agent === "supervisor" && params.task.includes("PERMISSION_BLOCKED") && !permissionAsked) {
           permissionAsked = true;
@@ -870,7 +914,10 @@ Default if blank: cli`;
     expect(dispatchTask).toContain("Goal:\ntest");
     expect(dispatchTask).toContain(`MASPL workspace:\n${workspace}`);
     expect(dispatchTask).toContain("Agent outputs so far:\n(none)");
-    expect(dispatchTask).toContain("NEXT_AGENT: builder | critic | judge | human | done");
+    expect(dispatchTask).toContain("Runtime dispatch protocol");
+    expect(dispatchTask).toContain('"nextAgent"');
+    expect(dispatchTask).toContain("builder");
+    expect(dispatchTask).toContain("done");
     expect(dispatchTask).not.toContain("Planning gate");
     expect(dispatchTask).not.toContain("Blocking gates");
     expect(dispatchTask).not.toContain("PLAN_ONLY");
@@ -931,7 +978,7 @@ Default if blank: cli`;
           }
           return "NEXT_AGENT: builder\nTASK:\nImplement the goal.";
         }
-        if (params.agent === "judge") return "SATISFIED\nReason: verification output was cited.";
+        if (params.agent === "judge") return '{"decision":"SATISFIED","reason":"verification output was cited."}';
         return "agent output";
       }
     };
@@ -949,8 +996,10 @@ Default if blank: cli`;
     expect(tasks.get("builder")).not.toContain("protocol for this turn");
     expect(tasks.get("critic")).not.toContain("Critic guidance for this turn");
     expect(tasks.get("critic")).not.toContain("Judge protocol for this turn");
+    expect(tasks.get("critic")).not.toContain("Runtime structured output protocol");
     expect(tasks.get("judge")).toContain("Judge protocol for this turn");
-    expect(tasks.get("judge")).toContain("Return exactly one decision: SATISFIED, NOT_SATISFIED, or NEED_HUMAN.");
+    expect(tasks.get("judge")).toContain("Return exactly one decision: NOT_SATISFIED, SATISFIED, or NEED_HUMAN.");
+    expect(tasks.get("judge")).toContain("Examples:");
   });
 
   it("renders missing agent output as a placeholder in the history", async () => {
@@ -1014,6 +1063,69 @@ Default if blank: cli`;
     expect(resultFile).toContain("report.md holds the final answer");
   });
 
+  it("sends the same run envelope from every Runtime call site", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-envelope-${process.pid}`);
+    const workingDirectory = path.join(workspace, "project");
+    await mkdir(workingDirectory, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "envelope goal", runId: "loop-envelope-test" });
+    const seen: AgentRunParams[] = [];
+    let supervisorCalls = 0;
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        seen.push(params);
+        if (params.agent === "supervisor") {
+          supervisorCalls += 1;
+          if (supervisorCalls === 1) {
+            return '{"nextAgent":"judge","task":"Judge it."}';
+          }
+          if (supervisorCalls === 2) {
+            return '{"nextAgent":"builder","task":"Build it."}';
+          }
+          return "forced final";
+        }
+        return params.agent === "judge" ? "not json" : "built";
+      }
+    };
+    await runOrchestration({
+      backend,
+      goal: "envelope goal",
+      workspace,
+      workingDirectory,
+      roles,
+      log,
+      maxTurns: 2,
+      timeoutMs: 1234,
+      askHuman: async () => "2. NOT_SATISFIED"
+    });
+    // dispatch, judge, judge retry, dispatch, builder, forced final
+    expect(seen.map((call) => call.agent)).toEqual([
+      "supervisor",
+      "judge",
+      "judge",
+      "supervisor",
+      "builder",
+      "supervisor"
+    ]);
+    for (const call of seen) {
+      expect(call.goal).toBe("envelope goal");
+      expect(call.workspace).toBe(workspace);
+      expect(call.workingDirectory).toBe(workingDirectory);
+      expect(call.roles).toBe(roles);
+      expect(call.log).toBe(log);
+      expect(call.timeoutMs).toBe(1234);
+      expect(call.maxTurns).toBe(2);
+    }
+    const [dispatch, judge, judgeRetry, , builder, forcedFinal] = seen;
+    expect(dispatch.outputSchema).toMatchObject({ properties: { nextAgent: expect.anything() } });
+    expect(judge.outputSchema).toMatchObject({ properties: { decision: expect.anything() } });
+    expect(judgeRetry.outputSchema).toMatchObject({ properties: { decision: expect.anything() } });
+    expect(judgeRetry.task).toContain("Previous output:");
+    expect(builder.outputSchema).toBeUndefined();
+    expect(forcedFinal.outputSchema).toBeUndefined();
+    expect(forcedFinal.task).toContain("The dispatch budget is exhausted.");
+  });
   it("forces a final summary when the dispatch budget is exhausted", async () => {
     const workspace = path.join("/private/tmp", `maspl-loop-forced-final-${process.pid}`);
     await mkdir(workspace, { recursive: true });
@@ -1051,4 +1163,210 @@ Default if blank: cli`;
     const content = await readFile(log.path, "utf8");
     expect(content).toContain("forced final summary after budget exhaustion");
   });
+
+  const validNotSatisfied = JSON.stringify({
+    decision: "NOT_SATISFIED",
+    reason: "The full eval was never run.",
+    modificationDirection: "Run the real API full eval and report macro-F1.",
+    instructionToSupervisor: "Dispatch Critic to run the full eval."
+  });
+
+  async function runJudgeProtocolCase(options: {
+    name: string;
+    judgeOutputs: string[];
+    askHuman?: (question: string) => Promise<string>;
+    autoPassHuman?: boolean;
+  }) {
+    const workspace = path.join("/private/tmp", `maspl-loop-${options.name}-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: `loop-${options.name}` });
+    const calls: Call[] = [];
+    const questions: string[] = [];
+    let judgeCalls = 0;
+    let supervisorCalls = 0;
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        calls.push({ agent: params.agent, task: params.task });
+        if (params.agent === "judge") {
+          const output = options.judgeOutputs[Math.min(judgeCalls, options.judgeOutputs.length - 1)];
+          judgeCalls += 1;
+          return output;
+        }
+        if (params.agent === "supervisor") {
+          supervisorCalls += 1;
+          if (supervisorCalls === 1) {
+            return "NEXT_AGENT: judge\nTASK:\nJudge the result.";
+          }
+          return "NEXT_AGENT: done\nTASK:\nRun finished.";
+        }
+        return "agent output";
+      }
+    };
+
+    const answerQuestion = options.askHuman ?? (async () => "2. NOT_SATISFIED");
+    const result = await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      autoPassHuman: options.autoPassHuman,
+      askHuman: async (question) => {
+        questions.push(question);
+        return answerQuestion(question);
+      }
+    });
+
+    const supervisorTasks = calls.filter((call) => call.agent === "supervisor").map((call) => call.task);
+    return { result, calls, questions, judgeCalls, supervisorTasks, log, content: await readFile(log.path, "utf8") };
+  }
+
+  it("retries a non-JSON Judge verdict once and accepts the compliant retry", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-retry-accepted",
+      judgeOutputs: ["I think the result looks fine overall.", validNotSatisfied]
+    });
+
+    expect(run.judgeCalls).toBe(2);
+    expect(run.result).toBe("Run finished.");
+    expect(run.questions).toHaveLength(0);
+    expect(run.content).toContain("Runtime blocked Judge approval");
+    expect(run.content).toContain("judgeDecision");
+
+    const retryTask = run.calls.filter((call) => call.agent === "judge")[1]?.task ?? "";
+    expect(retryTask).toContain("Previous output:");
+    expect(retryTask).toContain("I think the result looks fine overall.");
+    expect(retryTask).toContain("Protocol error:");
+    expect(retryTask).toContain("Judge protocol for this turn");
+    expect(retryTask).not.toContain("Goal:");
+    expect(retryTask).not.toContain("Agent outputs so far:");
+  });
+
+  it("escalates to the human when Judge stays non-compliant after the retry", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-escalation",
+      judgeOutputs: ["Looks good to me.", "Still only prose."]
+    });
+
+    expect(run.judgeCalls).toBe(2);
+    expect(run.questions).toHaveLength(1);
+    expect(run.questions[0]).toContain("Result summary:");
+    expect(run.questions[0]).toContain("1. SATISFIED");
+    expect(run.questions[0]).toContain("2. NOT_SATISFIED");
+    expect(run.questions[0]).toContain("3. NEED_HUMAN");
+    expect(run.questions[0]).toContain("Default if blank: 2. NOT_SATISFIED");
+    expect(run.result).toBe("Run finished.");
+    expect(run.content).toContain("Runtime blocked Judge approval");
+    expect(run.content).not.toContain("judgeDecision");
+  });
+  it("summarizes the latest Builder and Critic output in the escalation question", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-escalation-summary",
+      judgeOutputs: ["Prose one.", "Prose two."]
+    });
+    // The fake Supervisor goes straight to the Judge, so there is no producer output yet.
+    expect(run.questions[0]).toContain("Result summary:\n(no Builder or Critic output yet)");
+  });
+  it("feeds the Human's verdict to the Supervisor as the latest decision", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-escalation-human-satisfied",
+      judgeOutputs: ["Prose one.", "Prose two."],
+      askHuman: async () => "1. SATISFIED"
+    });
+    expect(run.result).toBe("Run finished.");
+    expect(run.supervisorTasks.at(-1)).toContain(
+      "Latest Judge decision: SATISFIED (chosen by the Human after the Judge's output was non-compliant twice)"
+    );
+    expect(run.content).not.toContain("judgeDecision");
+  });
+  it("never turns an auto-passed answer into SATISFIED", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-escalation-auto-pass-satisfied",
+      judgeOutputs: ["Prose one.", "Prose two."],
+      askHuman: async () => "AUTO-PASS: 1. SATISFIED"
+    });
+    expect(run.supervisorTasks.at(-1)).not.toContain("Latest Judge decision");
+  });
+
+  it("auto-passes the Judge protocol escalation without recording a verdict", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-judge-auto-pass-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-judge-auto-pass" });
+    const questions: string[] = [];
+    let judgeCalls = 0;
+    let supervisorCalls = 0;
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        if (params.agent === "judge") {
+          judgeCalls += 1;
+          return "No JSON here.";
+        }
+        if (params.agent === "supervisor") {
+          supervisorCalls += 1;
+          if (supervisorCalls === 1) {
+            return "NEXT_AGENT: judge\nTASK:\nJudge the result.";
+          }
+          return "NEXT_AGENT: done\nTASK:\nRun finished.";
+        }
+        return "agent output";
+      }
+    };
+
+    const result = await runOrchestration({
+      backend,
+      goal: "test",
+      workspace,
+      roles,
+      log,
+      autoPassHuman: true,
+      askHuman: createRuntimeAskHuman({ autoPassHuman: true, log })
+    });
+
+    expect(result).toBe("Run finished.");
+    expect(judgeCalls).toBe(2);
+
+    const content = await readFile(log.path, "utf8");
+    expect(content).toContain("AUTO-PASS: NOT_SATISFIED");
+    expect(content).toContain("autoPass");
+    expect(content).not.toContain("judgeDecision");
+    expect(questions).toHaveLength(0);
+  });
+
+  it("records the parsed Judge decision in the session log", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-decision-log",
+      judgeOutputs: [validNotSatisfied]
+    });
+
+    expect(run.judgeCalls).toBe(1);
+    expect(run.content).toContain("judgeDecision");
+    expect(run.content).toContain("NOT_SATISFIED");
+    expect(run.content).toContain("Run the real API full eval and report macro-F1.");
+    expect(run.content).not.toContain("Runtime blocked Judge approval");
+  });
+
+  it("renders the latest Judge decision before the history in the next dispatch prompt", async () => {
+    const run = await runJudgeProtocolCase({
+      name: "judge-decision-prompt",
+      judgeOutputs: [validNotSatisfied]
+    });
+
+    const supervisorTasks = run.calls.filter((call) => call.agent === "supervisor").map((call) => call.task);
+    expect(supervisorTasks[0]).not.toContain("Latest Judge decision:");
+
+    const nextDispatch = supervisorTasks[1] ?? "";
+    const decisionAt = nextDispatch.indexOf("Latest Judge decision: NOT_SATISFIED");
+    const historyAt = nextDispatch.indexOf("Agent outputs so far:");
+    expect(decisionAt).toBeGreaterThan(-1);
+    expect(historyAt).toBeGreaterThan(decisionAt);
+    expect(nextDispatch).toContain("- Modification direction: Run the real API full eval and report macro-F1.");
+    expect(nextDispatch).toContain("- Instruction to Supervisor: Dispatch Critic to run the full eval.");
+  });
+
 });
