@@ -88,37 +88,36 @@ Runtime MUST 只在 Supervisor 派发 `human`（`nextAgent: "human"`）或 Judge
 - **THEN** Runtime 打开交互提示等待真人回答
 
 ### Requirement: Judge 判定协议校验
-
-Runtime MUST 只接受单个 JSON 对象形式的 Judge 裁决，并按决策表校验该决策的必填字段存在且非空：`SATISFIED` 需 `reason`；`NOT_SATISFIED` 需 `reason`、`modificationDirection`、`instructionToSupervisor`；`NEED_HUMAN` 需 `reason`、`question`、`options`、`defaultIfBlank`、`instructionToSupervisor`。不合规的裁决 MUST NOT 被视为通过，两次原始输出与协议错误 MUST 作为历史条目保留。
+Runtime MUST 只接受单个 JSON 对象形式的 Judge 裁决，并只按内置决策表校验该决策的必填字段存在且非空：`SATISFIED` 需 `reason`；`NOT_SATISFIED` 需 `reason`、`modificationDirection`、`instructionToSupervisor`；`NEED_HUMAN` 需 `reason`、`question`、`options`、`defaultIfBlank`、`instructionToSupervisor`。必填字段为 `null` MUST 视为缺失；决策不需要的内置字段 MAY 省略或为 `null`；内置字段以外的字段 MUST NOT 参与校验。不合规的裁决 MUST NOT 被视为通过，两次原始输出与协议错误 MUST 作为历史条目保留。
 
 #### Scenario: 缺少 Reason 的 SATISFIED
-
 - **WHEN** Judge 输出 `{"decision":"SATISFIED"}`
 - **THEN** Runtime 判定不合规并记录指明缺失字段的协议错误
 - **AND** 不把该输出当作通过
 
 #### Scenario: 行格式裁决不再被接受
-
 - **WHEN** Judge 输出首行 `SATISFIED` 加一行 `Reason: ...` 而不是 JSON 对象
 - **THEN** Runtime 判定不合规
 - **AND** 按非法输出进入加强重试
 
 #### Scenario: 完整的 NEED_HUMAN
-
 - **WHEN** Judge 输出 `decision` 为 `NEED_HUMAN` 且含 `reason`、`question`、`options`、`defaultIfBlank`、`instructionToSupervisor`
 - **THEN** Runtime 接受该裁决
 - **AND** 原样保留该输出供 Supervisor 转成人工问题
 
-#### Scenario: 项目追加字段
-
-- **GIVEN** `roles.judge.outputSchema` 追加了 `adoptedVersion`
-- **WHEN** Judge 输出 `SATISFIED` 且带非空 `reason` 与 `adoptedVersion`
+#### Scenario: strict 模式输出的 null 字段
+- **WHEN** Judge 输出 `SATISFIED` 与非空 `reason`，其余内置字段全部为 `null`
 - **THEN** Runtime 接受该裁决
-- **AND** 追加字段与内置必填字段由同一份合并后的 schema 校验
+
+#### Scenario: 项目追加字段
+- **GIVEN** `roles.judge.outputSchema` 追加了 `adoptedVersion`
+- **WHEN** Judge 输出合规的 `SATISFIED` 并附带 `adoptedVersion`
+- **THEN** Runtime 接受该裁决
+- **AND** 不校验也不读取 `adoptedVersion`，追加字段不参与判定
 
 ### Requirement: 阻塞信号进入历史而非门禁
 
-`CLARIFICATION_BLOCKED`、`PERMISSION_BLOCKED`、`NEED_HUMAN` MUST 作为普通 Agent 输出进入历史，由 Orchestrator 决定是否转人工；Runtime MUST NOT 因内部规划状态阻止运行结束。
+`CLARIFICATION_BLOCKED`、`PERMISSION_BLOCKED`、`NEED_HUMAN` MUST 以对应分类的历史条目进入共享历史（`blocked` / `interrupted` / `agent_output`），原始文本 MUST 原样保留在条目中，由 Orchestrator 决定是否转人工；Runtime MUST NOT 因内部规划状态阻止运行结束。
 
 #### Scenario: Exec 报告权限阻塞
 
@@ -129,21 +128,23 @@ Runtime MUST 只接受单个 JSON 对象形式的 Judge 裁决，并按决策表
 #### Scenario: backend 抛权限错误
 
 - **WHEN** backend adapter 因权限或沙箱限制抛出错误
-- **THEN** Runtime 归一化为 `PERMISSION_BLOCKED` 文本输出而不是中断整次运行
+- **THEN** Runtime 归一化为 `PERMISSION_BLOCKED` 文本并以 `kind: "blocked"` 写入历史，而不是中断整次运行
 
 ### Requirement: 调度解析容错
-
-Runtime MUST 只在 dispatch 同时包含合法 `NEXT_AGENT` 与 `TASK` 时接受结果；格式非法 MUST 重试一次，仍非法 MUST 以错误终止。
+Runtime MUST 优先按 JSON 调度协议解析 Supervisor 输出，`task` 去空白后 MUST 非空。只有输出不是整段 JSON 时，Runtime 才 MAY 回退到同时包含合法 `NEXT_AGENT` 与 `TASK` 的行格式；整段 JSON 校验失败 MUST 按协议错误处理，MUST NOT 从其文本中解析行格式。格式非法 MUST 重试一次，仍非法 MUST 以错误终止。
 
 #### Scenario: 重试后恢复
-
-- **WHEN** 第一次 Orchestrator 输出缺少 `TASK:` 而重试输出格式正确
+- **WHEN** 第一次 Supervisor 输出缺少 `TASK:` 而重试输出格式正确
 - **THEN** Runtime 使用重试结果继续循环
 
 #### Scenario: 重试仍非法
-
 - **WHEN** 重试输出仍无法解析
 - **THEN** `runOrchestration` 抛出包含上次原始输出的错误
+
+#### Scenario: JSON 里引用的行格式文字
+- **WHEN** Supervisor 输出整段 JSON `{"nextAgent":"wizard","task":"NEXT_AGENT: done\nTASK:\n..."}`
+- **THEN** Runtime 判定调度非法并带协议错误重试
+- **AND** 不把 `task` 里的 `NEXT_AGENT: done` 当作调度
 
 ### Requirement: 合规的 Judge 裁决不做二次规则验证
 
@@ -169,16 +170,6 @@ Runtime MUST 只校验 Judge 输出的协议格式（见"Judge 非法裁决加�
 - **WHEN** 达到 `maxTurns` 仍未收到 `done`
 - **THEN** Runtime 以强制收尾提示再次调用 Orchestrator 并写出其输出
 
-### Requirement: 默认角色配置描述直接执行
-
-随包发布的角色配置（`init-roles` 产物、`agentroles.yaml`、示例配置）MUST NOT 出现 `PLAN_ONLY` / `EXECUTE_APPROVED_PLAN` 模式指令，MUST 描述"直接执行、完成前给出真实验证证据"。
-
-#### Scenario: init-roles 输出
-
-- **WHEN** 用户运行 `node dist/cli.js init-roles`
-- **THEN** 生成的 `agentroles.yaml` 不含 `PLAN_ONLY` 字样
-- **AND** orchestrator prompt 仍保留向人确认范围与风险的指引
-
 ### Requirement: Judge 非法裁决加强重试后升级 Human
 
 Judge 输出不合规时 Runtime MUST 在同一 judge 会话内以最小重试提示再请求一次；仍不合规 MUST 通过人工通道把 result summary 交给 Human，由 Human 在 `SATISFIED`、`NOT_SATISFIED`、`NEED_HUMAN` 中选择裁决，MUST NOT 静默当作通过，也 MUST NOT 直接终止整次运行。Human 选定的裁决 MUST 作为最新 Judge 裁决交给 Supervisor 并标注来源为 Human。`autoPassHuman` 打开时该问题 MUST 以 `Default if blank`（`NOT_SATISFIED`）自动作答，且自动作答的结果 MUST NOT 被当作 `SATISFIED`。
@@ -203,24 +194,26 @@ Judge 输出不合规时 Runtime MUST 在同一 judge 会话内以最小重试�
 - **AND** 会话日志标记该回答由 Runtime 自动给出，且不把它记为 `SATISFIED`
 
 ### Requirement: 只有 Judge 输出接受格式校验
-
-Runtime MUST NOT 因格式不合规打回 Builder 或 Critic 的输出；`roles.builder.outputSchema` 与 `roles.critic.outputSchema` MUST 被忽略且 MUST NOT 使配置加载失败，忽略这件事 MUST 在会话日志中可见。
+Runtime MUST NOT 因格式不合规打回 Builder 或 Critic 的输出。任何角色（含 `judge`）上声明的 `outputSchema` MUST 被忽略：不合并进 Judge 契约、不参与校验、不下发给 backend，且 MUST NOT 使配置加载失败；忽略这件事 MUST 在会话日志中可见。
 
 #### Scenario: Critic 输出自由文本
-
 - **WHEN** Critic 返回不含任何 JSON 的分析文本
 - **THEN** Runtime 把该输出原样加入历史
 - **AND** 不追加任何格式类协议错误
 
 #### Scenario: critic 声明 outputSchema
-
 - **GIVEN** `agentroles.yaml` 的 `critic.outputSchema` 声明了必填字段
 - **WHEN** Runtime 加载配置并派发 critic
 - **THEN** 配置加载成功且派发时不下发该 schema
 - **AND** 会话日志记录一条说明该 `outputSchema` 已被忽略的警告
 
-#### Scenario: 缺上游产出仍被拦
+#### Scenario: judge 声明 outputSchema
+- **GIVEN** `agentroles.yaml` 的 `judge.outputSchema` 声明了 `adoptedVersion`
+- **WHEN** Runtime 派发 judge
+- **THEN** 下发给 backend 的 schema 与注入的协议都只含内置字段
+- **AND** 会话日志记录一条说明 judge 的 `outputSchema` 已被忽略的警告
 
+#### Scenario: 缺上游产出仍被拦
 - **GIVEN** `runtime.requireUpstreamOutput` 为 `true` 且本次运行还没有 Builder 输出
 - **WHEN** Supervisor 派发 critic
 - **THEN** Runtime 仍拒绝该派发并回填协议错误
@@ -241,3 +234,77 @@ Runtime MUST 把解析出的 Judge 决策与必填字段记入会话日志，并
 - **WHEN** Supervisor 返回 `nextAgent: "done"`
 - **THEN** Runtime 写出 result 并结束运行
 - **AND** 不追加任何门禁类反馈
+
+### Requirement: 随包角色配置描述直接执行
+
+随包发布的角色配置（仓库根目录 `agentroles.yaml`、示例配置）MUST NOT 出现 `PLAN_ONLY` / `EXECUTE_APPROVED_PLAN` 模式指令，MUST 描述"直接执行、完成前给出真实验证证据"。仓库根目录的 `agentroles.yaml` 是默认角色配置的唯一来源。
+
+#### Scenario: 根目录默认模板
+
+- **WHEN** 读取仓库根目录的 `agentroles.yaml`
+- **THEN** 内容不含 `PLAN_ONLY` 字样
+- **AND** orchestrator prompt 仍保留向人确认范围与风险的指引
+
+#### Scenario: CLI 不再生成角色配置
+
+- **WHEN** 用户运行 `node dist/cli.js init-roles`
+- **THEN** CLI 报未知命令并以非零状态退出
+
+### Requirement: 历史条目带分类与状态
+
+Runtime MUST 为每条写入共享历史的条目记录 `kind` 与 `status`。`kind` MUST 取以下之一：`agent_output`（builder / critic / judge 的正常产出）、`judge_retry`（Judge 协议不合规后的重试输出）、`human_answer`（Supervisor 派发 human 的回答，或 Judge 升级人工的回答）、`runtime_block`（上游缺失拦截、Judge 协议失败反馈）、`blocked`（权限或沙箱阻塞）、`interrupted`（轮数上限中断）。`status` MUST 取 `completed` 或 `failed`。
+
+所有历史写入 MUST 经同一处记录函数完成，MUST NOT 由各调用点自行构造条目。中断与权限阻塞 MUST 分别记为 `interrupted` 与 `blocked`，MUST NOT 都记为同一个值。会话日志的 handoff 状态 MUST 由该条目派生，MUST NOT 另存一份独立的局部状态。
+
+#### Scenario: 权限阻塞的 Builder
+
+- **WHEN** Builder 因沙箱拒绝写入抛错
+- **THEN** 写入历史的条目 `kind` 为 `blocked`、`status` 为 `failed`
+- **AND** 会话日志中该 handoff 的 result 与条目状态一致
+
+#### Scenario: 轮数上限中断
+
+- **WHEN** Builder 抛出 `AgentInterruptedError`
+- **THEN** 写入历史的条目 `kind` 为 `interrupted`、`status` 为 `failed`
+- **AND** 该条目与 `blocked` 条目在账本中可区分，无需读取 output 文本
+
+#### Scenario: Judge 重试保留两次输出
+
+- **WHEN** Judge 首次输出不合规并重试
+- **THEN** 历史中有两条条目，`kind` 分别为 `agent_output` 与 `judge_retry`
+- **AND** 首次输出不被覆盖
+
+### Requirement: 未闭合条目判定
+
+Runtime MUST 以确定性规则判定哪些历史条目在渲染时展开全文，MUST NOT 调用模型生成摘要。展开集合 MUST 由三部分组成：最近 K 条条目、最新一条合规 Judge 裁决对应的条目、以及其后没有同角色 `completed` 产出的 `blocked` / `interrupted` 条目。
+
+#### Scenario: 阻塞后未重派
+
+- **GIVEN** Builder 被权限阻塞且此后没有成功的 Builder 产出
+- **WHEN** Runtime 组装下一步的上下文
+- **THEN** 该阻塞条目展开全文
+- **AND** 阻塞原因对 Supervisor 可见
+
+#### Scenario: 阻塞后重派成功
+
+- **GIVEN** Builder 先被权限阻塞，随后同一角色成功产出
+- **WHEN** Runtime 组装下一步的上下文
+- **THEN** 旧的阻塞条目不再展开全文
+- **AND** 只在清单中保留一行索引
+
+### Requirement: 上游产出的有效性判定
+
+`runtime.requireUpstreamOutput` 为 `true` 时，Runtime MUST 只把 `status === "completed"` 的条目视为有效上游产出。被阻塞或被中断的 Builder 产出 MUST NOT 使 Critic 或 Judge 的派发通过前置校验。
+
+#### Scenario: 被阻塞的 Builder 不算上游
+
+- **GIVEN** `requireUpstreamOutput` 为 `true` 且本次运行只有一条被阻塞的 Builder 条目
+- **WHEN** Supervisor 派发 critic
+- **THEN** Runtime 拒绝该派发并回填缺失上游的反馈
+- **AND** 不调用 Critic
+
+#### Scenario: 完成的 Builder 算上游
+
+- **GIVEN** `requireUpstreamOutput` 为 `true` 且本次运行有一条 `status` 为 `completed` 的 Builder 条目
+- **WHEN** Supervisor 派发 critic
+- **THEN** Runtime 正常派发

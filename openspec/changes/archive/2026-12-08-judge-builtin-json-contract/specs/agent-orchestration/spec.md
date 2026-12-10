@@ -24,10 +24,11 @@ Runtime MUST 只接受单个 JSON 对象形式的 Judge 裁决，并只按内置
 - **WHEN** Judge 输出 `SATISFIED` 与非空 `reason`，其余内置字段全部为 `null`
 - **THEN** Runtime 接受该裁决
 
-#### Scenario: 内置字段以外的字段
+#### Scenario: 项目追加字段
+- **GIVEN** `roles.judge.outputSchema` 追加了 `adoptedVersion`
 - **WHEN** Judge 输出合规的 `SATISFIED` 并附带 `adoptedVersion`
 - **THEN** Runtime 接受该裁决
-- **AND** 不校验也不读取 `adoptedVersion`
+- **AND** 不校验也不读取 `adoptedVersion`，追加字段不参与判定
 
 ### Requirement: 调度解析容错
 Runtime MUST 优先按 JSON 调度协议解析 Supervisor 输出，`task` 去空白后 MUST 非空。只有输出不是整段 JSON 时，Runtime 才 MAY 回退到同时包含合法 `NEXT_AGENT` 与 `TASK` 的行格式；整段 JSON 校验失败 MUST 按协议错误处理，MUST NOT 从其文本中解析行格式。格式非法 MUST 重试一次，仍非法 MUST 以错误终止。

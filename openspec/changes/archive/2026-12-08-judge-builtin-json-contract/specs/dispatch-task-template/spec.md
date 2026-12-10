@@ -18,7 +18,8 @@ Runtime 发给 builder / critic / judge 的任务 MUST 由目标、当前工作�
 - **WHEN** Runtime 派发 judge 任务
 - **THEN** 提示包含 `SATISFIED` / `NOT_SATISFIED` / `NEED_HUMAN` 及其字段要求
 
-#### Scenario: 角色 schema 不进入协议
+#### Scenario: 合并后的协议含项目字段
 - **GIVEN** `roles.judge.outputSchema` 声明了 `adoptedVersion`
 - **WHEN** Runtime 派发 judge 任务
-- **THEN** 注入的协议中不出现 `adoptedVersion`
+- **THEN** 注入的协议中不出现 `adoptedVersion`，项目字段不进入协议
+- **AND** 下发给 backend 的结构化输出 schema 只包含内置决策表字段
