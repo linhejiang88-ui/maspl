@@ -45,8 +45,17 @@ export function createCliAskHuman(): AskHuman {
     const prompt = formatHumanPrompt(question);
     if (prompt.options.length > 0) {
       const options = buildSelectChoices(question);
+      const message = stripOptions(question);
+      if (!selectFitsTerminal(message, options)) {
+        const numbered = prompt.options.map((option, index) => `${index + 1}. ${option}`).join("\n");
+        const defaultAnswer = extractDefaultIfBlank(question, prompt.options);
+        console.log([message, numbered, defaultAnswer ? `Default if blank: ${defaultAnswer}` : ""]
+          .filter(Boolean).join("\n\n"));
+        const answer = await askForCustomAnswer("Type an option number or your own answer. Press Enter to leave blank.");
+        return /^\d+$/.test(answer.trim()) ? prompt.options[Number(answer) - 1] ?? answer : answer;
+      }
       const answer = await select({
-        message: stripOptions(question),
+        message,
         options,
         initialValue: "",
         maxItems: options.length
@@ -62,6 +71,17 @@ export function createCliAskHuman(): AskHuman {
 
     return askForCustomAnswer(question);
   };
+}
+
+function selectFitsTerminal(message: string, options: SelectChoice[]): boolean {
+  const columns = Math.max(1, (process.stdout.columns || 80) - 5);
+  const rows = process.stdout.rows || 20;
+  const lines = [message, ...options.map(option => option.label)].flatMap(value => value.split("\n"));
+  const used = lines.reduce((total, line) => {
+    const width = line.replace(/[^\x00-\x7f]/gu, "xx").length;
+    return total + Math.max(1, Math.ceil(width / columns));
+  }, 0);
+  return used + 4 <= rows;
 }
 
 async function askQuestionBlocks(blocks: HumanQuestionBlock[]): Promise<string> {

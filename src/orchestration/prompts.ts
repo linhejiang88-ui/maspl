@@ -336,6 +336,13 @@ function contextOptions(
 /**
  * 按 `contextMode` 渲染历史产出：`full` 每条全文，`manifest` 只展开最近与未闭合的条目。
  */
+export function expandedOutputs<T extends AgentOutput>(
+  params: RunOrchestrationParams, outputs: T[], latest: JudgeDecisionRecord | undefined
+): T[] {
+  const options = contextOptions(params, latest);
+  return options.mode === "full" ? outputs : outputs.filter((entry, index) => shouldExpand(entry, index, outputs, options));
+}
+
 function formatAgentOutputs(outputs: AgentOutput[], options: ContextOptions): string {
   return options.mode === "manifest" ? formatAgentOutputsManifest(outputs, options) : formatAgentOutputsFull(outputs);
 }
@@ -357,7 +364,7 @@ Task:
 ${entry.task}
 
 Output:
-${entry.output ?? "(no output)"}`;
+${entry.bodyUnavailable ? `[Output body unavailable] ${entry.summary}` : entry.output ?? "(no output)"}`;
 }
 
 /**
@@ -444,7 +451,7 @@ function isUnclosedBlock(entry: AgentOutput, position: number, outputs: AgentOut
  * 避免把字面 `undefined` 写进 prompt。
  */
 function formatAgentOutputIndex(entry: AgentOutput): string {
-  return `- ${entry.index}. ${entry.agent} | ${entry.kind}/${entry.status} | ${summarizeOutputForManifest(entry)} | ${entry.outputPath ?? "(not persisted)"}`;
+  return `- ${entry.index}. ${entry.agent} | ${entry.kind}/${entry.status} | ${entry.summary ?? summarizeOutputForManifest(entry)} | ${entry.outputPath ?? "(not persisted)"}`;
 }
 
 const manifestSummaryLimit = 120;
@@ -455,7 +462,7 @@ const manifestSummaryLimit = 120;
  * 阻塞与中断的 output 以哨兵开头，正文在 `Reason:` 之后，所以优先取它；
  * 其余取第一行有效文本。
  */
-function summarizeOutputForManifest(entry: AgentOutput): string {
+export function summarizeOutputForManifest(entry: AgentOutput): string {
   const raw = (entry.output ?? "").trim();
   if (!raw) {
     return "(no output)";
@@ -487,21 +494,23 @@ function truncateForSummary(text: string): string {
  * 为 Human 生成确定性的结果摘要：取 Builder 和 Critic 各自最新的已完成产出，不额外调用模型。
  * 被阻塞、被中断或 Runtime 拦截的条目不是结果，不进入摘要；完整历史仍在 session.md 里。
  */
+export function latestResultOutputs<T extends AgentOutput>(outputs: T[]): T[] {
+  return ["Builder Agent", "Critic Agent"].flatMap(agent => {
+    const latest = [...outputs].reverse().find(entry => entry.agent === agent && entry.kind === "agent_output"
+      && entry.status === "completed" && hasOutputText(entry));
+    return latest ? [latest] : [];
+  });
+}
+
+export function hasOutputText(entry: AgentOutput): boolean {
+  return entry.hasOutputText ?? (entry.output !== undefined ? Boolean(entry.output.trim())
+    : entry.summary !== undefined && entry.summary !== "(no output)");
+}
+
 function summarizeResultForHuman(outputs: AgentOutput[]): string {
-  const lines: string[] = [];
-  for (const agent of ["Builder Agent", "Critic Agent"]) {
-    const latest = [...outputs]
-      .reverse()
-      .find(
-        (entry) =>
-          entry.agent === agent &&
-          entry.kind === "agent_output" &&
-          entry.status === "completed" &&
-          (entry.output ?? "").trim()
-      );
-    if (latest) {
-      lines.push(`- ${agent}: ${truncateForSummary(latest.output!.trim().replace(/\s+/g, " "))}`);
-    }
-  }
-  return lines.length > 0 ? lines.join("\n") : "(no Builder or Critic output yet)";
+  const lines = latestResultOutputs(outputs).map(entry => {
+    const text = entry.output?.trim().replace(/\s+/g, " ") ?? entry.summary ?? "";
+    return `- ${entry.agent}: ${entry.bodyUnavailable ? "[Output body unavailable] " : ""}${truncateForSummary(text)}`;
+  });
+  return lines.join("\n") || "(no Builder or Critic output yet)";
 }

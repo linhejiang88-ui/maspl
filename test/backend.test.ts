@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getBackend } from "../src/backend/index.js";
-import { PermissionBlockedError } from "../src/backend/errors.js";
+import { BackendTransientError, normalizeBackendError, PermissionBlockedError } from "../src/backend/errors.js";
 import type { AgentRunParams } from "../src/backend/types.js";
 import { createClaudeBackend } from "../src/claude/adapter.js";
 import type { ClaudeSdkModule } from "../src/claude/sdk-loader.js";
@@ -16,6 +16,48 @@ describe("getBackend", () => {
   it("resolves supported backends", () => {
     expect(getBackend("claude").name).toBe("claude");
     expect(getBackend("codex").name).toBe("codex");
+  });
+});
+
+describe("provider error classification", () => {
+  it.each([
+    [401, "authentication required"],
+    [403, "quota information is forbidden"],
+    [undefined, "OAuth token expired"],
+    [undefined, "API key not allowed for this workspace"]
+  ])("keeps credential failure %j fatal", (status, message) => {
+    const error = Object.assign(new Error(message), { status });
+    expect(normalizeBackendError(error)).toBe(error);
+  });
+
+  it("distinguishes quota from an explicit sandbox denial", () => {
+    const quota = Object.assign(new Error("access denied by quota"), { status: 429 });
+    expect(normalizeBackendError(quota)).toBeInstanceOf(BackendTransientError);
+    expect(normalizeBackendError(Object.assign(new Error("sandbox denied write"), { status: 403 })))
+      .toBeInstanceOf(PermissionBlockedError);
+  });
+
+  // provider 过载/临时故障与网络抖动应归为可重试：交互模式停在命令行等待 retry，
+  // 而不是被当作致命错误结束整轮运行。真实崩溃与鉴权错误仍保持 fatal。
+  it("treats capacity, overload, and connection failures as transient", () => {
+    const retryable = [
+      new Error("We’re currently experiencing high demand, which may cause temporary errors."),
+      new Error("HTTP 503 Service Unavailable: server is busy, try again later"),
+      new Error("Reconnecting... 1/5 (stream disconnected before completion)"),
+      Object.assign(new Error("socket closed"), { code: "ECONNREFUSED" })
+    ];
+    for (const error of retryable) {
+      expect(normalizeBackendError(error)).toBeInstanceOf(BackendTransientError);
+    }
+    expect(normalizeBackendError(new Error("backend crashed"))).not.toBeInstanceOf(BackendTransientError);
+  });
+
+  // 即便被包在 stream disconnected 里，模型名不存在这类语义配置错误也必须保持 fatal，
+  // 否则非交互模式会对一个永远修不好的原因空耗退避重试。
+  it("keeps an unrecoverable model-config error fatal even when wrapped in a stream drop", () => {
+    expect(normalizeBackendError(new Error(
+      "Reconnecting... 1/5 (stream disconnected before completion: Model not found: qwen3-coder-plus)")))
+      .not.toBeInstanceOf(BackendTransientError);
   });
 });
 

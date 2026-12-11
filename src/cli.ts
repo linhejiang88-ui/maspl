@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { Command } from "commander";
-import { runMaspl } from "./run.js";
+import { Command, Option } from "commander";
+import { listRuns, resolveProjectWorkspace, runMaspl } from "./run.js";
+import { describeState, printState } from "./tools/interactive-shell.js";
+import type { RunOptions } from "./types.js";
 
 const program = new Command();
 
@@ -13,9 +15,14 @@ program
   .command("run")
   .description("Run one AI Native self-play session")
   .requiredOption("-t, --task-name <task_name>", "unique task name recorded in the MASPL run")
-  .requiredOption("-g, --goal <goal>", "goal for the Supervisor Agent")
+  .option("-g, --goal <goal>", "goal for the Supervisor Agent")
   .option("-r, --roles <path>", "agentroles.yaml path", "agentroles.yaml")
   .option("--max-turns <number>", "override runtime max turns", parsePositiveInt)
+  .addOption(new Option("--on-existing-run <policy>", "headless default: fail").choices(["fail", "resume", "fresh"]))
+  .option("--run-id <id>", "select a run explicitly when resuming")
+  .option("--extend <n>", "add steps to the run budget", parsePositiveInt)
+  .option("--force", "allow one dispatch through the circuit breaker")
+  .addOption(new Option("--inflight <policy>", "redo an unfinished attempt").choices(["redo"]))
   .option(
     "--timeout-ms <number>",
     "override the long-run reminder interval in milliseconds (logs a reminder, never stops an agent)",
@@ -23,22 +30,9 @@ program
   )
   .option("--auto-pass-human", "do not interrupt for NEED_HUMAN: answer with the default assumption and keep running")
   .action(
-    async (options: {
-      taskName: string;
-      goal: string;
-      roles: string;
-      maxTurns?: number;
-      timeoutMs?: number;
-      autoPassHuman?: boolean;
-    }) => {
-      const result = await runMaspl({
-        taskName: options.taskName,
-        goal: options.goal,
-        rolesPath: options.roles,
-        maxTurns: options.maxTurns,
-        timeoutMs: options.timeoutMs,
-        autoPassHuman: options.autoPassHuman
-      });
+    async ({ roles, ...options }: Omit<RunOptions, "rolesPath"> & { roles: string }) => {
+      const result = await runMaspl({ ...options, rolesPath: roles });
+      process.exitCode = result.exitCode;
 
       console.log(`Run ${result.runId} finished.`);
       console.log(`Task name: ${result.taskName}`);
@@ -46,14 +40,34 @@ program
       console.log(`MASPL workspace: ${result.workspace}`);
       console.log(`Session log: ${result.logPath}`);
       console.log(`Agent sessions: ${result.agentSessionsPath}`);
-      console.log(`Result document: ${result.resultPath}`);
-      console.log(`Internal result copy: ${result.internalResultPath}`);
-      if (result.result) {
+      if (result.result !== undefined) {
+        console.log(`Result document: ${result.resultPath}`);
+        console.log(`Internal result copy: ${result.internalResultPath}`);
         console.log("\nFinal result:\n");
         console.log(result.result);
       }
     }
   );
+
+const state = program.command("state").description("Inspect persisted runs");
+for (const view of ["show", "list", "tail"]) {
+  state.command(view)
+    .requiredOption("-t, --task-name <task_name>", "MASPL task name")
+    .option("-r, --run-id <id>", "run ID")
+    .action(async (options: { taskName: string; runId?: string }) => {
+      const runs = (await listRuns(resolveProjectWorkspace(options).workspace))
+        .filter(run => !options.runId || run.id === options.runId);
+      if (view === "list") {
+        for (const run of runs) {
+          console.log((run.state ? describeState(run.state) : `${run.id} historical`) + (run.occupied ? " (occupied)" : ""));
+        }
+        return;
+      }
+      const available = runs.filter(run => run.state);
+      if (available.length !== 1) throw new Error("Choose one run with --run-id. Use state list to see run IDs.");
+      printState(view, available[0].state!);
+    });
+}
 
 program.parseAsync(process.argv).catch((error) => {
   const message = error instanceof Error ? error.message : String(error);
@@ -62,8 +76,8 @@ program.parseAsync(process.argv).catch((error) => {
 });
 
 function parsePositiveInt(value: string): number {
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  const parsed = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new Error(`Expected a positive integer, got: ${value}`);
   }
   return parsed;

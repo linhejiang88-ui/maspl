@@ -14,6 +14,7 @@ export type AgentRunParams = {
   maxTurns?: number;
   timeoutMs?: number;
   outputSchema?: unknown;
+  signal?: AbortSignal;
 };
 
 export type AgentBackend = {

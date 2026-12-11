@@ -1,5 +1,6 @@
 import { isRecord, toAgentName } from "../backend/agent-name.js";
 import { AgentInterruptedError, normalizeBackendError } from "../backend/errors.js";
+import { confirmedAbort, linkAbort, savedSession, withResumedSession } from "../backend/session.js";
 import { startLongRunReminder } from "../backend/long-run-reminder.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
@@ -37,8 +38,9 @@ export function createCodexBackend(sdkOverride?: CodexSdkModule): AgentBackend {
     return sdkPromise;
   }
 
-  async function getThread(params: CodexAgentRunParams): Promise<CodexThread> {
+  async function getThread(params: CodexAgentRunParams, resumeId?: string, replaceId?: string): Promise<CodexThread> {
     const sandboxMode = sandboxForAgent(params);
+    if (replaceId) threads.delete(params.agent);
     const existing = threads.get(params.agent);
     const networkAccessEnabled = networkAccessForAgent(params);
     if (existing) {
@@ -57,7 +59,8 @@ export function createCodexBackend(sdkOverride?: CodexSdkModule): AgentBackend {
 
     const sdk = params.sdk ?? (await getSdk());
     codex ??= new sdk.Codex();
-    const thread = codex.startThread(threadOptionsForAgent(params, sandboxMode));
+    const options = threadOptionsForAgent(params, sandboxMode);
+    const thread = resumeId && codex.resumeThread ? codex.resumeThread(resumeId, options) : codex.startThread(options);
     threads.set(params.agent, { thread, sandboxMode, networkAccessEnabled });
     return thread;
   }
@@ -65,7 +68,8 @@ export function createCodexBackend(sdkOverride?: CodexSdkModule): AgentBackend {
   return {
     name: "codex",
     async runAgent(params: AgentRunParams) {
-      return runCodexAgent({ ...params, sdk: sdkOverride }, getThread);
+      const resumeId = threads.has(params.agent) ? undefined : await savedSession(params, "codex");
+      return runCodexAgent({ ...params, sdk: sdkOverride }, getThread, resumeId);
     }
   };
 }
@@ -74,9 +78,11 @@ export const codexBackend: AgentBackend = createCodexBackend();
 
 async function runCodexAgent(
   params: CodexAgentRunParams,
-  getThread: (params: CodexAgentRunParams) => Promise<CodexThread>
+  getThread: (params: CodexAgentRunParams, resumeId?: string, replaceId?: string) => Promise<CodexThread>,
+  resumeId?: string
 ): Promise<string | undefined> {
   const abortController = new AbortController();
+  const unlink = linkAbort(abortController, params.signal);
   const agentName = toAgentName(params.agent);
   const stopReminder = startLongRunReminder(params, agentName);
   const maxTurns = effectiveMaxTurns(params);
@@ -96,43 +102,57 @@ async function runCodexAgent(
       structuredOutput: params.outputSchema !== undefined
     });
 
-    const thread = await getThread(params);
-    await params.log.registerAgentSession({
-      agent: params.agent,
-      backend: "codex",
-      sessionId: thread.id
-    });
+    return await withResumedSession(resumeId, async (resume, markStarted, replaceId) => {
+      const thread = await getThread(params, resume, replaceId);
+      await params.log.registerAgentSession({
+        agent: params.agent,
+        backend: "codex",
+        sessionId: thread.id,
+        replaceSessionId: replaceId
+      });
 
-    let finalResult: string | undefined;
-    let startedTurns = 0;
-    const result = await thread.runStreamed(buildPrompt(params), {
-      signal: abortController.signal,
-      outputSchema: params.outputSchema === undefined ? undefined : toCodexOutputSchema(params.outputSchema)
-    });
+      let finalResult: string | undefined;
+      let startedTurns = 0;
+      const result = await thread.runStreamed(buildPrompt(params), {
+        signal: abortController.signal,
+        outputSchema: params.outputSchema === undefined ? undefined : toCodexOutputSchema(params.outputSchema)
+      });
 
-    for await (const event of result.events) {
-      await appendCodexTrace(params, event, agentName);
-      const maybeFinal = extractAgentMessage(event);
-      if (maybeFinal) {
-        finalResult = maybeFinal;
-      }
-      if (isTurnStarted(event)) {
-        startedTurns += 1;
-        if (startedTurns > maxTurns) {
-          abortController.abort();
-          await params.log.appendTrace({
-            agent: agentName,
-            phase: "error",
-            status: "failed",
-            summary: `${agentName} reached the Codex turn budget.`,
-            output: `Codex agent reached maxTurns (${maxTurns}).`
-          });
-          throw new AgentInterruptedError("max-turns", maxTurns, `Codex agent reached maxTurns (${maxTurns}).`);
+      for await (const event of result.events) {
+        if (isRecord(event)) {
+          if (event.type === "turn.failed" || event.type === "error") {
+            const failure = isRecord(event.error) ? event.error : event;
+            throw Object.assign(new Error(String(failure.message ?? "Codex turn failed.")), { code: failure.code });
+          }
+          markStarted();
+          if (event.type === "thread.started" && typeof event.thread_id === "string") {
+            await params.log.registerAgentSession({ agent: params.agent, backend: "codex",
+              sessionId: event.thread_id, replaceSessionId: replaceId });
+          }
+        }
+        await appendCodexTrace(params, event, agentName);
+        const maybeFinal = extractAgentMessage(event);
+        if (maybeFinal) {
+          finalResult = maybeFinal;
+        }
+        if (isTurnStarted(event)) {
+          startedTurns += 1;
+          if (startedTurns > maxTurns) {
+            abortController.abort();
+            await params.log.appendTrace({
+              agent: agentName,
+              phase: "error",
+              status: "failed",
+              summary: `${agentName} reached the Codex turn budget.`,
+              output: `Codex agent reached maxTurns (${maxTurns}).`
+            });
+            throw new AgentInterruptedError("max-turns", maxTurns, `Codex agent reached maxTurns (${maxTurns}).`);
+          }
         }
       }
-    }
 
-    return finalResult;
+      return finalResult;
+    });
   } catch (error) {
     await params.log.appendTrace({
       agent: agentName,
@@ -141,8 +161,9 @@ async function runCodexAgent(
       summary: `${agentName} failed in Codex backend.`,
       output: error instanceof Error ? error.message : String(error)
     });
-    throw normalizeCodexError(error);
+    throw confirmedAbort(error, params.signal) ?? normalizeBackendError(error);
   } finally {
+    unlink();
     stopReminder();
   }
 }
@@ -402,6 +423,3 @@ function isTurnStarted(event: unknown): boolean {
 /**
  * 把 Codex SDK 抛出的非 Error 值包装成 Error；运行时长不会触发中止，所以这里不处理超时。
  */
-function normalizeCodexError(error: unknown): Error {
-  return normalizeBackendError(error);
-}

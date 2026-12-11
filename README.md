@@ -119,6 +119,8 @@ MASPL_CODEX_SANDBOX=danger-full-access node dist/cli.js run ...
 
 ## 工作流程
 
+续跑会尝试接回各角色的 backend 会话。若 provider 确认旧会话已失效且请求尚未开始，会新建会话并沿用运行历史。
+
 Supervisor 是唯一的调度中心：每个 Agent 跑完都把产出交回 Supervisor，由它决定下一步。
 
 ```mermaid
@@ -235,13 +237,24 @@ Agent 在启动 `maspl run` 的当前目录运行，只有 Builder 预期修改�
 <workspace>/result.md                          # 最终结论文档
 <workspace>/.maspl/runs/<run-id>/session.md
 <workspace>/.maspl/runs/<run-id>/agent-sessions.json
+<workspace>/.maspl/runs/<run-id>/run-state.json
+<workspace>/.maspl/runs/<run-id>/run-state.jsonl
 <workspace>/.maspl/runs/<run-id>/result.md     # 内部 result
 <workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md
 ```
 
 - `result.md` 应说明产出了什么、位于工作目录或 artifact workspace 的哪个路径，以及如何使用或验证。
 - `agent-sessions.json` 记录每个 Agent 的 backend session id，不同 Agent 不共用同一个 id。
+- `run-state.json` 和 `run-state.jsonl` 保存快照及事件日志。可以用 `maspl state list -t <task>` 列出运行，以 `maspl state show -t <task> -r <run-id>` 查看状态，或用 `state tail` 看最近的历史条目。
 - `outputs/` 保存每条历史条目的全文：序号与历史序号一致，`agent-slug` 由角色名派生（`Builder Agent` → `builder`），文件头部记录 `kind` 与 `status`，输出不截断。`manifest` 模式的清单行直接指向这些文件。
+
+### 续跑和交互命令
+
+无人值守遇到未终结的同名运行时，默认 `--on-existing-run fail`。使用 `--on-existing-run resume` 续跑，多个候选时加 `--run-id <id>`。续跑可省略 `--goal`，用尽预算时须加 `--extend <n>`。使用 `--on-existing-run fresh` 创建独立运行。崩溃时正在执行的调用会留下核验提示，显式传入 `--inflight redo` 可重发。
+
+交互停等时可用 `status`、`steps`、`tail`、`budget` 查询。错误停等可用 `continue` 或 `retry [n]`，此时 `extend <n>` 只调整预算。预算耗尽时须用 `extend <n>` 继续。等待人工答复时用 `answer <text>`；错误或预算停等时用 `steer <text>` 提供纠偏。用 `stop` 收尾交付，或用 `quit` 留待下次续跑。Ctrl-C 会请求中止当前调用，宽限期届满后重发会提示旧调用可能仍在后台修改工作目录。
+
+macOS 可用 `caffeinate -s maspl run ...` 保持运行，也可用 launchd 的 `KeepAlive` 配合同一 task-name 和 `--on-existing-run resume` 重启。断路器达到阈值时会拒绝续跑，`--force` 仅放行一次，失败计数随运行保留。
 
 ## 示例
 

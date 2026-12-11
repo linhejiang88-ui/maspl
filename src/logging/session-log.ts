@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile, appendFile } from "node:fs/promises";
+import { mkdir, writeFile, appendFile, readFile, rename } from "node:fs/promises";
 import path from "node:path";
 
 type AgentTracePhase = "input" | "output" | "progress" | "handoff" | "error";
@@ -32,6 +32,8 @@ export type AgentSessionRecord = {
   updatedAt: string;
 };
 
+export type AgentSessions = Record<string, AgentSessionRecord>;
+
 export type SessionLog = {
   runId: string;
   dir: string;
@@ -39,6 +41,7 @@ export type SessionLog = {
   resultPath: string;
   finalResultPath: string;
   agentSessionsPath: string;
+  readAgentSessions(): Promise<AgentSessions>;
   /** 本次运行的历史产出目录，manifest 模式下 Agent 按路径读取它。 */
   outputsDir: string;
   appendEvent(kind: string, value: unknown, options?: { realtime?: boolean }): Promise<void>;
@@ -47,6 +50,7 @@ export type SessionLog = {
     agent: string;
     backend: string;
     sessionId?: string | null;
+    replaceSessionId?: string;
   }): Promise<AgentSessionRecord>;
   writeResult(body: string): Promise<void>;
   writeAgentOutput(params: AgentOutputFile): Promise<string>;
@@ -58,6 +62,7 @@ export type SessionLog = {
  */
 export type AgentOutputFile = {
   index: number;
+  state?: { attemptId: number; step: number; outputHash?: string; questionId?: number; hasOutputText?: boolean };
   agent: string;
   kind: string;
   status: string;
@@ -101,7 +106,8 @@ export async function createSessionLog(params: {
 
   await mkdir(dir, { recursive: true });
   await mkdir(outputsDir, { recursive: true });
-  await writeFile(
+  const existingLog = await readExisting(logPath);
+  if (!existingLog) await writeFile(
     logPath,
     `# MASPL Session ${runId}
 
@@ -114,11 +120,13 @@ Each step records its input, output, and result. Long input values are compresse
 `,
     "utf8"
   );
-  await writeFile(agentSessionsPath, formatAgentSessions(runId, new Map()), "utf8");
+  const existingSessions = await readExisting(agentSessionsPath);
+  const initialSessions = existingSessions ? parseAgentSessions(existingSessions) : new Map<string, AgentSessionRecord>();
+  if (!existingSessions) await writeFile(agentSessionsPath, formatAgentSessions(runId, initialSessions), "utf8");
 
-  let sequence = 0;
-  const agentSessions = new Map<string, AgentSessionRecord>();
-  const sessionOwners = new Map<string, string>();
+  let sequence = lastTraceSequence(existingLog ?? "");
+  const agentSessions = initialSessions;
+  const sessionOwners = new Map([...agentSessions.values()].map(record => [record.sessionId, record.agent]));
   // 各 agent 最近一次打印的「进行中」input，用于跳过完成事件里重复的那一份。
   const printedInputs = new Map<string, string>();
 
@@ -129,6 +137,7 @@ Each step records its input, output, and result. Long input values are compresse
     resultPath,
     finalResultPath,
     agentSessionsPath,
+    readAgentSessions: async () => Object.fromEntries(agentSessions),
     outputsDir,
     appendEvent: async (kind, value, options) => {
       const content = stringifyForLog(value);
@@ -171,7 +180,7 @@ Each step records its input, output, and result. Long input values are compresse
       sequence += 1;
       await appendFile(logPath, formatStep(sequence, step), "utf8");
     },
-    registerAgentSession: async ({ agent, backend, sessionId }) => {
+    registerAgentSession: async ({ agent, backend, sessionId, replaceSessionId }) => {
       const previous = agentSessions.get(agent);
       const before = previous && {
         sessionId: previous.sessionId,
@@ -184,9 +193,13 @@ Each step records its input, output, and result. Long input values are compresse
         sessionOwners,
         agent,
         backend,
-        sessionId
+        sessionId,
+        replaceSessionId
       });
-      await writeFile(agentSessionsPath, formatAgentSessions(runId, agentSessions), "utf8");
+      if (!before || before.sessionId !== record.sessionId || before.source !== record.source) {
+        await writeFile(`${agentSessionsPath}.tmp`, formatAgentSessions(runId, agentSessions), { flush: true });
+        await rename(`${agentSessionsPath}.tmp`, agentSessionsPath);
+      }
       // backend 会在每条消息里重复上报同一个 session id，只在归属变化时提示一次。
       const changed =
         !before ||
@@ -240,7 +253,7 @@ function formatAgentOutputFile(entry: AgentOutputFile): string {
   return `# ${entry.index}. ${entry.agent}
 
 - kind: ${entry.kind}
-- status: ${entry.status}
+- status: ${entry.status}${entry.state ? `\n- state: ${JSON.stringify(entry.state)}` : ""}
 
 ## Task
 
@@ -387,6 +400,7 @@ function registerAgentSession(params: {
   agent: string;
   backend: string;
   sessionId?: string | null;
+  replaceSessionId?: string;
 }): AgentSessionRecord {
   const now = new Date().toISOString();
   const returnedSessionId = normalizeSessionId(params.sessionId);
@@ -418,7 +432,7 @@ function registerAgentSession(params: {
   }
 
   if (existing) {
-    if (existing.sessionId !== returnedSessionId && existing.source !== "generated") {
+    if (existing.sessionId !== returnedSessionId && existing.source !== "generated" && existing.sessionId !== params.replaceSessionId) {
       throw new Error(
         `Agent ${params.agent} already owns session id ${existing.sessionId}; cannot replace it with ${returnedSessionId}.`
       );
@@ -462,6 +476,38 @@ function formatAgentSessions(runId: string, agentSessions: Map<string, AgentSess
     null,
     2
   )}\n`;
+}
+
+async function readExisting(filePath: string): Promise<string | undefined> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function lastTraceSequence(content: string): number {
+  let sequence = 0;
+  let fence = 0;
+  for (const line of content.split("\n")) {
+    const ticks = line.match(/^`{3,}(?=\w*$)/)?.[0].length;
+    if (ticks && (!fence || ticks >= fence)) {
+      fence = fence ? 0 : ticks;
+    } else if (!fence) {
+      const index = line.match(/^### (\d+)\. /)?.[1];
+      if (index) sequence = Math.max(sequence, Number(index));
+    }
+  }
+  return sequence;
+}
+
+function parseAgentSessions(content: string): Map<string, AgentSessionRecord> {
+  try {
+    const parsed = JSON.parse(content) as { agents?: Record<string, AgentSessionRecord> };
+    return new Map(Object.entries(parsed.agents ?? {}));
+  } catch {
+    return new Map();
+  }
 }
 
 function formatResult(params: {
@@ -573,7 +619,7 @@ function formatDisplayTimestamp(date: Date): string {
   return `${shanghaiTime.toISOString().replace("T", " ").slice(0, 19)}+08:00`;
 }
 
-function createRunId(date = new Date()): string {
+export function createRunId(date = new Date()): string {
   const stamp = date
     .toISOString()
     .replace(/[-:]/g, "")

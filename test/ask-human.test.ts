@@ -135,6 +135,29 @@ Default if blank：3`);
     });
   });
 
+  it("accepts a numbered selection or explicit answer when a long question cannot fit in a menu", async () => {
+    const question = [
+      "是否批准启动？",
+      "标签、数据可见性、验收线与预算以任务配置为准。".repeat(35),
+      "1. 批准启动",
+      "2. 修改条件",
+      "3. 停止",
+      "留空默认：不批准启动"
+    ].join("\n");
+    mockedText.mockResolvedValueOnce("1").mockResolvedValueOnce("按配置开始").mockResolvedValueOnce("");
+    const ask = createCliAskHuman();
+    const print = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(ask(question)).resolves.toBe("批准启动");
+      await expect(ask(question)).resolves.toBe("按配置开始");
+      await expect(ask(question)).resolves.toBe("");
+      expect(mockedSelect).not.toHaveBeenCalled();
+      expect(print).toHaveBeenCalledWith(expect.stringContaining("1. 批准启动\n2. 修改条件\n3. 停止"));
+    } finally {
+      print.mockRestore();
+    }
+  });
+
   it("keeps the unified option path for Supervisor execution questions", async () => {
     mockedSelect.mockResolvedValueOnce("Do not execute - stop after the approved scope.");
 

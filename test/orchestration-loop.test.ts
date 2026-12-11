@@ -1,4 +1,5 @@
-import { mkdir, readFile } from "node:fs/promises";
+import os from "node:os";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { AgentInterruptedError, PermissionBlockedError } from "../src/backend/errors.js";
@@ -6,7 +7,7 @@ import type { AgentBackend, AgentRunParams } from "../src/backend/types.js";
 import { defaultRolesYaml } from "./helpers/default-roles.js";
 import { parseRolesConfig } from "../src/config/roles.js";
 import { createSessionLog } from "../src/logging/session-log.js";
-import { runOrchestration } from "../src/orchestration/loop.js";
+import { orchestrationSteps, runOrchestration } from "../src/orchestration/loop.js";
 import { createAutoPassAskHuman, createRuntimeAskHuman } from "../src/tools/ask-human.js";
 
 type Call = { agent: string; task: string };
@@ -187,22 +188,24 @@ describe("runOrchestration", () => {
     expect(content).toContain("dispatch output did not match");
   });
 
-  it("fails when Supervisor dispatch remains invalid after retry", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-invalid-fail-${process.pid}`);
-    await mkdir(workspace, { recursive: true });
+  it("feeds exhausted dispatch protocol errors back into headless orchestration", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "maspl-invalid-dispatch-"));
     const roles = parseRolesConfig(defaultRolesYaml);
-    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-invalid-fail-test" });
-
+    const log = await createSessionLog({ workspace, goal: "test" });
+    const tasks: string[] = [];
     const backend: AgentBackend = {
       name: "fake",
-      async runAgent() {
-        return "still invalid";
+      async runAgent({ task }) {
+        tasks.push(task);
+        return tasks.length <= 2 ? "still invalid" : "NEXT_AGENT: done\nTASK:\nRecovered";
       }
     };
 
-    await expect(
-      runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" })
-    ).rejects.toThrow("invalid dispatch format");
+    await expect(runOrchestration({
+      backend, goal: "test", workspace, roles, log, askHuman: async () => "unused"
+    })).resolves.toBe("Recovered");
+    expect(tasks).toHaveLength(3);
+    expect(tasks[2]).toContain("still invalid");
   });
 
   it("dispatches Builder directly without a planning gate", async () => {
@@ -430,6 +433,35 @@ describe("runOrchestration", () => {
     await expect(
       runOrchestration({ backend, goal: "test", workspace, roles, log, askHuman: async () => "unused" })
     ).rejects.toThrow("backend crashed");
+  });
+
+  // 交互模式必须给 fatal 一个缓冲带：停在命令行等待人判断，而不是直接结束整轮运行。
+  it("keeps an interactive run parked on an unrecoverable backend error", async () => {
+    const workspace = path.join("/private/tmp", `maspl-loop-fatal-park-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+    const roles = parseRolesConfig(defaultRolesYaml);
+    const log = await createSessionLog({ workspace, goal: "test", runId: "loop-fatal-park-test" });
+
+    const backend: AgentBackend = {
+      name: "fake",
+      async runAgent(params: AgentRunParams) {
+        if (params.agent === "builder") {
+          throw new Error("Reconnecting... 1/5 (stream disconnected before completion: Model not found: qwen3-coder-plus)");
+        }
+        return "NEXT_AGENT: builder\nTASK:\nTrain v1.";
+      }
+    };
+
+    const steps = orchestrationSteps({ backend, goal: "test", workspace, roles, log,
+      askHuman: async () => "unused", interactive: true });
+    const first = await steps.next();
+    expect(first.done).toBe(false);
+    expect(first.value.type).toBe("pending");
+    expect(first.value.state.pending?.code).toBe("backend-fatal");
+    expect(first.value.state.exit).toBeUndefined();
+
+    const quit = await steps.next({ type: "quit" });
+    expect(quit.done).toBe(true);
   });
 
   it("forwards the Supervisor human question to askHuman unchanged", async () => {

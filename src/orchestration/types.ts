@@ -2,6 +2,7 @@ import type { AgentBackend } from "../backend/types.js";
 import type { SessionLog } from "../logging/session-log.js";
 import type { AskHuman } from "../tools/ask-human.js";
 import type { BackendName, RolesConfig } from "../types.js";
+import type { RunState } from "./state.js";
 import type { JudgeDecision } from "./protocols.js";
 
 /**
@@ -27,6 +28,11 @@ export type AgentOutput = {
   status: AgentOutputStatus;
   /** 该条目全文落盘的绝对路径；落盘失败时为空，清单渲染必须退回全文。 */
   outputPath?: string;
+  summary?: string;
+  outputHash?: string;
+  bodyUnavailable?: boolean;
+  bodySource?: "inline";
+  hasOutputText?: boolean;
 };
 
 export type JudgeDecisionRecord = {
@@ -50,6 +56,12 @@ export type RunOrchestrationParams = {
   maxTurns?: number;
   timeoutMs?: number;
   autoPassHuman?: boolean;
+  initialState?: RunState;
+  interactive?: boolean;
+  force?: boolean;
+  redoInflight?: boolean;
+  interrupt?: () => AbortSignal;
+  shutdown?: AbortSignal;
 };
 
 export function effectiveWorkingDirectory(

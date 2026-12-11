@@ -1,5 +1,6 @@
 import { isRecord, toAgentName } from "../backend/agent-name.js";
 import { normalizeBackendError } from "../backend/errors.js";
+import { confirmedAbort, linkAbort, savedSession, withResumedSession } from "../backend/session.js";
 import { startLongRunReminder } from "../backend/long-run-reminder.js";
 import type { AgentBackend, AgentRunParams } from "../backend/types.js";
 import { resolvePermissionMode } from "../config/roles.js";
@@ -9,16 +10,7 @@ type ClaudeAgentRunParams = AgentRunParams & {
   sdk?: ClaudeSdkModule;
 };
 
-type ClaudeSessionState = {
-  sessionIds: Map<AgentRunParams["agent"], string>;
-  sessionOwners: Map<string, AgentRunParams["agent"]>;
-};
-
 export function createClaudeBackend(sdkOverride?: ClaudeSdkModule): AgentBackend {
-  const state: ClaudeSessionState = {
-    sessionIds: new Map(),
-    sessionOwners: new Map()
-  };
   let sdkPromise: Promise<ClaudeSdkModule> | undefined;
 
   async function getSdk(): Promise<ClaudeSdkModule> {
@@ -29,73 +21,83 @@ export function createClaudeBackend(sdkOverride?: ClaudeSdkModule): AgentBackend
   return {
     name: "claude",
     async runAgent(params: AgentRunParams) {
-      return runClaudeAgent({ ...params, sdk: sdkOverride ?? (await getSdk()) }, state);
+      return runClaudeAgent({ ...params, sdk: sdkOverride ?? (await getSdk()) });
     }
   };
 }
 
 export const claudeBackend: AgentBackend = createClaudeBackend();
 
-async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSessionState): Promise<string | undefined> {
+async function runClaudeAgent(params: ClaudeAgentRunParams): Promise<string | undefined> {
   const sdk = params.sdk ?? (await loadClaudeSdk());
   const abortController = new AbortController();
+  const unlink = linkAbort(abortController, params.signal);
   const role = params.roles[params.agent];
   const agentName = toAgentName(params.agent);
   const stopReminder = startLongRunReminder(params, agentName);
 
   try {
-    const options = {
-      cwd: params.workingDirectory,
-      maxTurns: params.maxTurns ?? params.roles.runtime.maxTurns,
-      abortController,
-      model: normalizeClaudeModel(role.model),
-      permissionMode: permissionModeForAgent(params),
-      allowedTools: allowedToolsForAgent(params),
-      disallowedTools: params.roles.runtime.disallowedTools,
-      ...(readableOutputDirectories(params).length > 0
-        ? { additionalDirectories: readableOutputDirectories(params) }
-        : {}),
-      systemPrompt: {
-        type: "preset",
-        preset: "claude_code",
-        append: role.prompt
-      },
-      resume: state.sessionIds.get(params.agent)
-    };
+    const resumeId = await savedSession(params, "claude");
+    return await withResumedSession(resumeId, async (resume, markStarted, replaceId) => {
+      const options = {
+        cwd: params.workingDirectory,
+        maxTurns: params.maxTurns ?? params.roles.runtime.maxTurns,
+        abortController,
+        model: normalizeClaudeModel(role.model),
+        permissionMode: permissionModeForAgent(params),
+        allowedTools: allowedToolsForAgent(params),
+        disallowedTools: params.roles.runtime.disallowedTools,
+        ...(readableOutputDirectories(params).length > 0
+          ? { additionalDirectories: readableOutputDirectories(params) }
+          : {}),
+        systemPrompt: {
+          type: "preset",
+          preset: "claude_code",
+          append: role.prompt
+        },
+        resume
+      };
 
-    await params.log.appendEvent("Claude Agent Options", {
-      agent: params.agent,
-      cwd: options.cwd,
-      workspace: params.workspace,
-      maxTurns: options.maxTurns,
-      model: options.model,
-      permissionMode: options.permissionMode,
-      allowedTools: options.allowedTools,
-      additionalDirectories: "additionalDirectories" in options ? options.additionalDirectories : undefined,
-      resume: options.resume,
-      structuredOutput: params.outputSchema !== undefined
-    });
+      await params.log.appendEvent("Claude Agent Options", {
+        agent: params.agent,
+        cwd: options.cwd,
+        workspace: params.workspace,
+        maxTurns: options.maxTurns,
+        model: options.model,
+        permissionMode: options.permissionMode,
+        allowedTools: options.allowedTools,
+        additionalDirectories: "additionalDirectories" in options ? options.additionalDirectories : undefined,
+        resume: options.resume,
+        structuredOutput: params.outputSchema !== undefined
+      });
 
-    await params.log.registerAgentSession({
-      agent: params.agent,
-      backend: "claude",
-      sessionId: options.resume
-    });
+      await params.log.registerAgentSession({
+        agent: params.agent,
+        backend: "claude",
+        sessionId: options.resume
+      });
 
-    let finalResult: string | undefined;
-    for await (const message of sdk.query({
-      prompt: buildPrompt(params),
-      options
-    })) {
-      await captureSessionId(params, state, message);
-      await appendClaudeTrace(params, message, agentName);
-      const maybeResult = extractResult(message);
-      if (maybeResult) {
-        finalResult = maybeResult;
+      let finalResult: string | undefined;
+      for await (const message of sdk.query({
+        prompt: buildPrompt(params),
+        options
+      })) {
+        if (isRecord(message) && message.type === "result"
+            && (message.is_error || String(message.subtype).startsWith("error"))) {
+          const errors = Array.isArray(message.errors) ? message.errors.join("\n") : message.result;
+          throw new Error(String(errors ?? "Claude result reported an error."));
+        }
+        markStarted();
+        await captureSessionId(params, message, replaceId);
+        await appendClaudeTrace(params, message, agentName);
+        const maybeResult = extractResult(message);
+        if (maybeResult) {
+          finalResult = maybeResult;
+        }
       }
-    }
 
-    return finalResult;
+      return finalResult;
+    });
   } catch (error) {
     await params.log.appendTrace({
       agent: agentName,
@@ -104,40 +106,28 @@ async function runClaudeAgent(params: ClaudeAgentRunParams, state: ClaudeSession
       summary: `${agentName} failed in Claude backend.`,
       output: error instanceof Error ? error.message : String(error)
     });
-    throw normalizeClaudeError(error);
+    throw confirmedAbort(error, params.signal) ?? normalizeBackendError(error);
   } finally {
+    unlink();
     stopReminder();
   }
 }
 
 async function captureSessionId(
   params: ClaudeAgentRunParams,
-  state: ClaudeSessionState,
-  message: unknown
+  message: unknown,
+  replaceSessionId?: string
 ): Promise<void> {
   if (!isRecord(message)) return;
   const sessionId = message.session_id;
   if (typeof sessionId === "string" && sessionId) {
-    assertUniqueAgentSession(state.sessionOwners, sessionId, params.agent);
-    state.sessionIds.set(params.agent, sessionId);
     await params.log.registerAgentSession({
       agent: params.agent,
       backend: "claude",
-      sessionId
+      sessionId,
+      replaceSessionId
     });
   }
-}
-
-function assertUniqueAgentSession(
-  owners: Map<string, AgentRunParams["agent"]>,
-  sessionId: string,
-  agent: AgentRunParams["agent"]
-): void {
-  const owner = owners.get(sessionId);
-  if (owner && owner !== agent) {
-    throw new Error(`Claude session id ${sessionId} is already owned by ${owner}; ${agent} cannot reuse it.`);
-  }
-  owners.set(sessionId, agent);
 }
 
 /**
@@ -303,6 +293,3 @@ function normalizeClaudeModel(model: string | undefined): string | undefined {
  *
  * 运行时长不会触发中止，所以这里不处理超时。
  */
-function normalizeClaudeError(error: unknown): Error {
-  return normalizeBackendError(error);
-}

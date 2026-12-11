@@ -4,6 +4,12 @@ import { z } from "zod";
 import type { AgentRoleName } from "../backend/types.js";
 import type { AgentRole, PermissionMode, RolesConfig } from "../types.js";
 
+const defaultRetryPolicy = {
+  maxAttemptsPerStep: 3,
+  backoffMs: [30_000, 120_000, 300_000],
+  circuitThreshold: 3
+};
+
 export function resolvePermissionMode(role: AgentRole, agent: AgentRoleName): PermissionMode {
   return role.permissionMode ?? defaultPermissionModeForAgent(agent);
 }
@@ -79,7 +85,12 @@ const rolesConfigSchema = z.object({
       autoPassHuman: z.boolean().default(false),
       requireUpstreamOutput: z.boolean().default(false),
       contextMode: z.enum(["full", "manifest"]).default("full"),
-      manifestRecentK: z.number().int().positive().default(3)
+      manifestRecentK: z.number().int().positive().default(3),
+      retryPolicy: z.object({
+        maxAttemptsPerStep: z.number().int().positive().default(defaultRetryPolicy.maxAttemptsPerStep),
+        backoffMs: z.array(z.number().int().nonnegative()).min(1).default(defaultRetryPolicy.backoffMs),
+        circuitThreshold: z.number().int().positive().default(defaultRetryPolicy.circuitThreshold)
+      }).default(defaultRetryPolicy)
     })
     .default({
       backend: "codex",
@@ -98,7 +109,8 @@ const rolesConfigSchema = z.object({
       autoPassHuman: false,
       requireUpstreamOutput: false,
       contextMode: "full",
-      manifestRecentK: 3
+      manifestRecentK: 3,
+      retryPolicy: defaultRetryPolicy
     })
 });
 

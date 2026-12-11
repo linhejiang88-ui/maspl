@@ -43,12 +43,18 @@ export type RolesConfig = {
     requireUpstreamOutput: boolean;
     contextMode: ContextMode;
     manifestRecentK: number;
+    retryPolicy: { maxAttemptsPerStep: number; backoffMs: number[]; circuitThreshold: number };
   };
 };
 
 export type RunOptions = {
   taskName: string;
-  goal: string;
+  goal?: string;
+  onExistingRun?: "fail" | "resume" | "fresh";
+  runId?: string;
+  extend?: number;
+  force?: boolean;
+  inflight?: "redo";
   workingDirectory?: string;
   rolesPath: string;
   maxTurns?: number;
@@ -66,4 +72,5 @@ export type RunResult = {
   resultPath: string;
   agentSessionsPath: string;
   result?: string;
+  exitCode?: number;
 };

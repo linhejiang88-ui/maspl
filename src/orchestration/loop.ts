@@ -1,6 +1,10 @@
 import { toAgentName } from "../backend/agent-name.js";
-import { AgentInterruptedError, PermissionBlockedError } from "../backend/errors.js";
+import { AgentInterruptedError, BackendTransientError, PermissionBlockedError } from "../backend/errors.js";
 import type { AgentBackend, AgentRoleName, AgentRunParams } from "../backend/types.js";
+import { AttemptAborted, RunSignalled, callWithRetry } from "./invoke-agent.js";
+import { createRunStore, hydrateLedgerOutputs, outputDigest, type RunStore } from "./run-state.js";
+import { createRunState, extendBudget, isTerminal, waitingFor, type CallSite, type ExitReason, type Handoff, type LedgerEntry, type LoopCommand, type LoopEvent, type Pending, type Question } from "./state.js";
+import { rejectCommand } from "../tools/shell-commands.js";
 import type { RolesConfig } from "../types.js";
 import {
   buildHumanJudgeRecord,
@@ -27,7 +31,11 @@ import {
   buildJudgeProtocolFailureFeedback,
   buildJudgeRetryTask,
   buildMissingUpstreamFeedback,
-  buildPermissionBlockedOutput
+  buildPermissionBlockedOutput,
+  expandedOutputs,
+  hasOutputText,
+  latestResultOutputs,
+  summarizeOutputForManifest
 } from "./prompts.js";
 import {
   effectiveWorkingDirectory,
@@ -40,12 +48,7 @@ import {
 
 export type { RunOrchestrationParams } from "./types.js";
 
-type DispatchAgent = AgentRoleName | "human" | "done";
-
-type Dispatch = {
-  nextAgent: DispatchAgent;
-  task: string;
-};
+type Dispatch = Handoff;
 
 type JudgeCheckResult = {
   record: JudgeDecisionRecord | undefined;
@@ -62,109 +65,424 @@ type JudgeCheckResult = {
  * 步数用完仍未 `done` 时，让 Supervisor 输出一份收尾总结作为结果。
  */
 export async function runOrchestration(params: RunOrchestrationParams): Promise<string | undefined> {
-  const outputs: AgentOutput[] = [];
-  const maxTurns = params.maxTurns ?? params.roles.runtime.maxTurns;
-  const contextMode = params.roles.runtime.contextMode;
-  let latestJudgeDecision: JudgeDecisionRecord | undefined;
+  const steps = orchestrationSteps(params);
+  let next = await steps.next();
+  while (!next.done) next = await steps.next();
+  return next.value;
+}
 
-  await params.log.appendTrace({ agent: "Supervisor Agent", phase: "input", status: "started", summary: "Runtime started backend-agnostic Supervisor loop.", input: { goal: params.goal, workspace: params.workspace, workingDirectory: effectiveWorkingDirectory(params), backends: formatAgentBackendMap(params), contextMode, ...(contextMode === "manifest" ? { outputsDir: params.log.outputsDir } : {}) } });
+export async function* orchestrationSteps(
+  params: RunOrchestrationParams
+): AsyncGenerator<LoopEvent, string | undefined, LoopCommand | undefined> {
+  const state = params.initialState ?? createRunState({
+    runId: params.log.runId, goal: params.goal, workingDirectory: effectiveWorkingDirectory(params)
+  }, params.maxTurns ?? params.roles.runtime.maxTurns);
+  if (isTerminal(state)) return undefined;
+  const store = createRunStore(params.log, state);
+  const outputs = state.ledger;
+  const policy = params.roles.runtime.retryPolicy;
+  let limit = policy.maxAttemptsPerStep;
+  let manualRetry = false;
+  let dispatchAttempts = 0;
+  let force = params.force;
+  let interrupt: AbortSignal | undefined;
 
-  const ignoredSchemaRoles = ignoredRoleOutputSchemas(params.roles);
-  if (ignoredSchemaRoles.length > 0) {
-    await params.log.appendTrace({ agent: "Runtime", phase: "input", status: "started", summary: `Ignored outputSchema for ${ignoredSchemaRoles.join(", ")}: only the Judge verdict is machine-checked, against the built-in decision table.`, metadata: { ignoredOutputSchemaRoles: ignoredSchemaRoles } });
+  const context: StepContext = {
+    call: (site, agent, task, schema, recoveryTask = site) => {
+      let tries = 0;
+      const separateAttempt = site === "forced_final" || site === "judge_retry";
+      return callWithRetry({
+        store, site, backend: () => getAgentBackend(params, agent),
+        args: buildRunParams(params, agent, task, schema), task: recoveryTask, interrupt, shutdown: params.shutdown
+      }, {
+        limit: separateAttempt || params.interactive && !manualRetry ? 1 : limit,
+        next: () => site === "dispatch" ? ++dispatchAttempts : ++tries,
+        backoff: params.interactive ? undefined : policy.backoffMs
+      });
+    },
+    hydrateResults: () => hydrateLedgerOutputs(state, params.log.dir, latestResultOutputs(outputs)),
+    record: (entry, questionId) => recordOutput(params, store, entry, { questionId }),
+    ask: async (text, source) => {
+      const question = { id: state.revision + 1, step: state.cursor.step, text, source };
+      state.question = question;
+      state.cursor.phase = "awaiting_human";
+      await store.save();
+      return answerQuestion(question, await params.askHuman(text));
+    }
+  };
+
+  async function answerQuestion(question: Question, answer: string): Promise<LedgerEntry> {
+    const entry = await context.record({
+      agent: "Human", task: question.text, output: answer, kind: "human_answer", status: "completed"
+    }, question.id);
+    state.question = undefined;
+    state.cursor.phase = "running";
+    if (question.source === "judge") await addDecision(resolveHumanJudgeRecord(answer), entry);
+    return entry;
   }
 
-  for (let step = 1; step <= maxTurns; step += 1) {
-    const dispatch = await requestDispatch(params, outputs, step, latestJudgeDecision);
-
-    if (dispatch.nextAgent === "done") {
-      const finalResult = dispatch.task;
-      await params.log.appendTrace({ agent: "Supervisor Agent", phase: "output", status: "completed", summary: "Supervisor Agent completed the run.", output: finalResult });
-      await params.log.writeResult(finalResult ?? "");
-      return finalResult;
-    }
-
-    if (dispatch.nextAgent === "human") {
-      const answer = await params.askHuman(dispatch.task);
-      await recordOutput(params, outputs, {
-        agent: "Human",
-        task: dispatch.task,
-        output: answer,
-        kind: "human_answer",
-        status: "completed"
-      });
-      continue;
-    }
-
-    const missingUpstream = validateDispatchPrerequisites(params, dispatch, outputs);
-    if (missingUpstream) {
-      await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: missingUpstream, input: dispatch.task });
-      await recordOutput(params, outputs, {
-        agent: "Runtime",
-        task: dispatch.task,
-        output: missingUpstream,
-        kind: "runtime_block",
-        status: "failed"
-      });
-      continue;
-    }
-
-    const targetName = toAgentName(dispatch.nextAgent);
-    await params.log.appendTrace({ agent: "Supervisor Agent", phase: "handoff", status: "started", summary: `Supervisor selected ${targetName}.`, fromAgent: "Supervisor Agent", toAgent: targetName, input: dispatch.task });
-
-    let output: string | undefined;
-    let kind: AgentOutputKind = "agent_output";
-    let status: AgentOutputStatus = "completed";
-    let handoffSummary = `${targetName} returned output to Supervisor.`;
-    const backend = getAgentBackend(params, dispatch.nextAgent);
-    try {
-      output = await backend.runAgent(
-        buildRunParams(
-          params,
-          dispatch.nextAgent,
-          buildAgentTask(params, dispatch.nextAgent, dispatch.task, outputs, latestJudgeDecision),
-          effectiveAgentOutputSchema(params, dispatch.nextAgent)
-        )
-      );
-    } catch (error) {
-      const recovered = recoverAgentFailure(targetName, dispatch.task, error);
-      output = recovered.output;
-      kind = recovered.kind;
-      status = "failed";
-      handoffSummary = recovered.summary;
-    }
-
-    const entry = await recordOutput(params, outputs, {
-      agent: targetName,
-      task: dispatch.task,
-      output,
-      kind,
-      status
+  async function addDecision(record: JudgeDecisionRecord | undefined, entry?: LedgerEntry): Promise<void> {
+    if (!record) return;
+    const previous = state.decisions.at(-1);
+    const source = entry ?? outputs.find(output => output.index === record.outputIndex);
+    if (source && state.decisions.some(decision => decision.outputIndex === source.index)) return;
+    state.decisions.push({
+      ...record, outputIndex: source?.index, round: state.decisions.length + 1, step: state.cursor.step,
+      attemptId: source?.attemptId ?? state.budget.calls.attempted, supersedes: previous?.round
     });
+    await store.save();
+    if (previous?.source === "human" && record.source !== "human") {
+      await params.log.appendEvent("Agent Event", { replacedHumanDecision: previous.round, step: state.cursor.step });
+    }
+  }
 
-    let judgeRecord: JudgeDecisionRecord | undefined;
-    if (dispatch.nextAgent === "judge" && status === "completed") {
-      const settled = await settleJudgeDecision(params, dispatch, outputs, output, entry);
-      output = settled.output;
-      judgeRecord = settled.record;
-      if (judgeRecord) {
-        latestJudgeDecision = judgeRecord;
-      } else if (settled.humanRecord) {
-        latestJudgeDecision = settled.humanRecord;
+  async function closeStep(): Promise<void> {
+    state.retryHandoff = undefined;
+    state.returnedAttempt = undefined;
+    state.budget.stepsUsed += 1;
+    state.cursor.step += 1;
+    await store.save({ type: "step_closed" }, true);
+  }
+
+  async function finish(reason: ExitReason, code: number, detail?: string): Promise<void> {
+    state.exit = { reason, code, detail, inflight: state.cursor.inflight };
+    state.pending = undefined;
+    state.cursor = { step: state.cursor.step, phase: "running" };
+    await store.save(undefined, true);
+  }
+
+  async function finalResult(reason: "budget_exhausted" | "stopped"): Promise<string | undefined> {
+    await hydrateLedgerOutputs(state, params.log.dir, outputs);
+    let result: string | undefined;
+    try {
+      result = await context.call("forced_final", "supervisor", buildForcedFinalTask(outputs));
+    } catch (error) {
+      if (error instanceof RunSignalled) throw error;
+      result = ["Run summary", ...outputs.map(entry =>
+        `- ${entry.index}. ${entry.agent}: ${entry.summary}${entry.outputPath ? ` (${entry.outputPath})` : ""}`)].join("\n");
+    }
+    await params.log.appendTrace({
+      agent: "Supervisor Agent", phase: "output", status: "completed",
+      summary: "Supervisor Agent returned a forced final summary after budget exhaustion.", output: result
+    });
+    await params.log.writeResult(result ?? "");
+    await finish(reason, 0);
+    return result;
+  }
+
+  async function applyCommand(command: LoopCommand, pending: Pending): Promise<"quit" | "stop" | "wait" | "run"> {
+    switch (command.type) {
+      case "quit":
+        await finish("quit", 0, pending.code);
+        return "quit";
+      case "stop":
+        state.question = undefined;
+        state.pending = undefined;
+        await store.save();
+        interrupt = params.interrupt?.();
+        return "stop";
+      case "steer":
+        await context.record({ agent: "Human", task: "User instruction", output: command.text,
+          kind: "human_answer", status: "completed" });
+        return "wait";
+      case "answer":
+        await answerQuestion(state.question!, command.text);
+        await closeStep();
+        return "wait";
+      case "extend":
+        extendBudget(state, command.amount, "shell");
+        if (pending.kind === "budget") state.pending = undefined;
+        await store.save(undefined, true);
+        return "wait";
+      case "continue":
+      case "retry":
+        if (pending.code === "attempt_aborted") console.warn(pending.detail);
+        state.abandonedAttempt = undefined;
+        manualRetry = command.type === "retry";
+        if (command.type === "retry" && command.limit) limit = Math.max(policy.maxAttemptsPerStep, command.limit);
+        state.pending = undefined;
+        await store.save();
+        return "run";
+    }
+  }
+
+  async function handleDispatchFailure(error: unknown): Promise<"step" | "pending" | "exit"> {
+    if (error instanceof RunSignalled) throw error;
+    if (error instanceof AgentInterruptedError && error.reason === "aborted") {
+      await context.record({ agent: "Supervisor Agent", task: "Dispatch", output: error.message,
+        kind: "interrupted", status: "failed" });
+    }
+    const protocolFailure = error instanceof InvalidDispatchError;
+    if (protocolFailure || error instanceof BackendTransientError) {
+      state.breaker.consecutiveDispatchFailures += 1;
+    }
+    const requiresForce = state.breaker.consecutiveDispatchFailures >= policy.circuitThreshold;
+    const detail = `Step ${state.cursor.step}, Supervisor Agent: ${String(error)}`;
+    if (protocolFailure && !params.interactive && !requiresForce) {
+      await context.record({ agent: "Runtime", task: "Dispatch", output: detail, kind: "runtime_block", status: "failed" });
+      await closeStep();
+      return "step";
+    }
+    // 交互模式下 fatal 也要有缓冲带：停在命令行把错误交给人判断，而不是直接结束整轮运行。
+    if (params.interactive) {
+      if (!(error instanceof AttemptAborted)) {
+        const retryable = protocolFailure || error instanceof BackendTransientError || isUserInterruption(error);
+        state.pending = { kind: "error",
+          code: protocolFailure ? "protocol/dispatch_invalid" : retryable ? failureCode(error) : "backend-fatal",
+          detail: retryable ? detail : `${detail} (unrecoverable; fix config or quit rather than retrying)`,
+          requiresForce };
+      }
+      await store.save(undefined, true);
+      force = false;
+      manualRetry = false;
+      limit = policy.maxAttemptsPerStep;
+      return "pending";
+    }
+    if (error instanceof BackendTransientError || protocolFailure) {
+      await finish("backend_unavailable", 1, detail);
+      return "exit";
+    }
+    throw error;
+  }
+
+  async function recoverAtStartup(): Promise<void> {
+    const inflight = state.cursor.inflight ?? state.exit?.inflight;
+    state.exit = undefined;
+    const question = state.question;
+    const answered = question && outputs.find(entry => entry.questionId === question.id);
+    if (answered) {
+      await hydrateLedgerOutputs(state, params.log.dir, [answered]);
+      if (question.source === "judge") await addDecision(resolveHumanJudgeRecord(answered.output), answered);
+      state.question = undefined;
+      state.cursor.phase = "running";
+      await closeStep();
+    }
+    if (inflight) {
+      state.cursor = { step: inflight.step, phase: "running" };
+      if (!params.redoInflight) state.retryHandoff = undefined;
+      if (!params.redoInflight && !outputs.some(entry => entry.attemptId === inflight.attemptId)) {
+        await recordOutput(params, store, {
+          agent: "Runtime", task: inflight.task, kind: "runtime_block", status: "failed",
+          output: `${inflight.agent} attempt ${inflight.attemptId} did not finish. Verify any partial artifacts before redispatching.`
+        }, { attemptId: inflight.attemptId });
       }
     }
-
-    await params.log.appendTrace({ agent: targetName, phase: "handoff", status, summary: handoffSummary, fromAgent: targetName, toAgent: "Supervisor Agent", input: dispatch.task, output, ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {}) });
+    const returned = state.returnedAttempt;
+    if (returned && !state.question && !state.pending && ["agent", "judge_retry"].includes(returned.site)) {
+      const entry = outputs.find(item => item.attemptId === returned.attemptId && item.status === "completed");
+      state.retryHandoff = undefined;
+      state.returnedAttempt = undefined;
+      let canClose = Boolean(entry);
+      if (entry && returned.agent === "judge") {
+        await hydrateLedgerOutputs(state, params.log.dir, [entry]);
+        const record = checkJudgeOutput(entry.output).record;
+        await addDecision(record, entry);
+        canClose = Boolean(record);
+      }
+      if (canClose) await closeStep();
+      else if (entry || !outputs.some(item => item.attemptId === returned.attemptId)) {
+        await recordOutput(params, store, {
+          agent: "Runtime", task: returned.task, kind: "runtime_block", status: "failed",
+          output: `${returned.agent} returned before the step closed. Verify its artifacts before redispatching.`
+        }, { attemptId: returned.attemptId });
+      }
+    }
   }
 
-  const supervisorBackend = getAgentBackend(params, "supervisor");
-  const forcedFinal = await supervisorBackend.runAgent(
-    buildRunParams(params, "supervisor", buildForcedFinalTask(outputs))
-  );
+  try {
+    await recoverAtStartup();
+    if (!params.interactive && state.abandonedAttempt !== undefined && !params.redoInflight) {
+      await finish("backend_unavailable", 1, "Previous call may still be active. Use --inflight redo to retry explicitly.");
+      return;
+    }
+    if (!params.interactive) {
+      if (state.abandonedAttempt !== undefined) console.warn(waitingFor(state)?.detail);
+      state.abandonedAttempt = undefined;
+      state.pending = undefined;
+    }
+    if (state.breaker.consecutiveDispatchFailures >= policy.circuitThreshold && !force) {
+      if (!params.interactive) {
+        await finish("backend_unavailable", 1, "Circuit breaker is open. Use --force.");
+        return;
+      }
+      state.pending = { kind: "error", code: "backend-transient", requiresForce: true };
+    } else if (state.pending?.requiresForce && force) state.pending = undefined;
+    await store.save(undefined, true);
 
-  await params.log.appendTrace({ agent: "Supervisor Agent", phase: "output", status: "completed", summary: "Supervisor Agent returned a forced final summary after budget exhaustion.", output: forcedFinal });
-  await params.log.writeResult(forcedFinal ?? "");
-  return forcedFinal;
+    const contextMode = params.roles.runtime.contextMode;
+    await params.log.appendTrace({ agent: "Supervisor Agent", phase: "input", status: "started", summary: "Runtime started backend-agnostic Supervisor loop.", input: { goal: params.goal, workspace: params.workspace, workingDirectory: effectiveWorkingDirectory(params), backends: formatAgentBackendMap(params), contextMode, ...(contextMode === "manifest" ? { outputsDir: params.log.outputsDir } : {}) } });
+    const ignoredSchemaRoles = ignoredRoleOutputSchemas(params.roles);
+    if (ignoredSchemaRoles.length > 0) {
+      await params.log.appendTrace({ agent: "Runtime", phase: "input", status: "started", summary: `Ignored outputSchema for ${ignoredSchemaRoles.join(", ")}: only the Judge verdict is machine-checked, against the built-in decision table.`, metadata: { ignoredOutputSchemaRoles: ignoredSchemaRoles } });
+    }
+
+    for (;;) {
+      if (params.shutdown?.aborted) throw new RunSignalled(String(params.shutdown.reason));
+      const pending = waitingFor(state);
+      if (pending) {
+        if (!params.interactive) {
+          if (state.question) {
+            await answerQuestion(state.question, await params.askHuman(state.question.text));
+            await closeStep();
+            continue;
+          }
+          await finish("backend_unavailable", 1, pending.detail);
+          return;
+        }
+        const command = yield { type: "pending", state };
+        if (params.shutdown?.aborted) throw new RunSignalled(String(params.shutdown.reason));
+        if (!command) throw new Error("Interactive orchestration needs a command.");
+        const rejection = rejectCommand(pending, command);
+        if (rejection) {
+          console.error(rejection);
+          continue;
+        }
+        const action = await applyCommand(command, pending);
+        if (action === "quit") return;
+        if (action === "stop") return await finalResult("stopped");
+        if (action === "wait") continue;
+      }
+
+      dispatchAttempts = 0;
+      interrupt = params.interrupt?.();
+      if (state.budget.stepsUsed >= state.budget.maxTurns) {
+        if (!params.interactive) {
+          yield { type: "step", state };
+          return await finalResult("budget_exhausted");
+        }
+        state.pending = { kind: "budget" };
+        await store.save();
+        continue;
+      }
+
+      const latest = state.decisions.at(-1);
+      await hydrateLedgerOutputs(state, params.log.dir, expandedOutputs(params, outputs, latest));
+      let dispatch: Dispatch;
+      try {
+        dispatch = state.retryHandoff
+          ?? await requestDispatch(params, context, outputs, state.cursor.step, latest,
+            () => dispatchAttempts < limit && !interrupt?.aborted);
+      } catch (error) {
+        const outcome = await handleDispatchFailure(error);
+        if (outcome === "exit") return;
+        if (outcome === "step") yield { type: "step", state };
+        continue;
+      }
+
+      force = false;
+      state.breaker.consecutiveDispatchFailures = 0;
+      if (dispatch.nextAgent === "done") {
+        const result = dispatch.task;
+        await params.log.appendTrace({ agent: "Supervisor Agent", phase: "output", status: "completed", summary: "Supervisor Agent completed the run.", output: result });
+        await params.log.writeResult(result);
+        await finish("done", 0);
+        yield { type: "exit", state };
+        return result;
+      }
+
+      let closed = true;
+      if (dispatch.nextAgent === "human") {
+        await context.ask(dispatch.task, "dispatch");
+      } else {
+        const missing = validateDispatchPrerequisites(params, dispatch, outputs);
+        if (missing) {
+          await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: missing, input: dispatch.task });
+          await context.record({ agent: "Runtime", task: dispatch.task, output: missing, kind: "runtime_block", status: "failed" });
+        } else {
+          try {
+            state.retryHandoff = dispatch;
+            closed = await executeHandoff(params, context, dispatch, outputs, latest, addDecision);
+            state.retryHandoff = undefined;
+          } catch (error) {
+            if (!params.interactive || error instanceof RunSignalled) throw error;
+            if (!(error instanceof AttemptAborted)) {
+              const retryable = error instanceof BackendTransientError || isUserInterruption(error);
+              state.pending = { kind: "error", code: retryable ? failureCode(error) : "backend-fatal",
+                detail: `Step ${state.cursor.step}, ${toAgentName(dispatch.nextAgent)}: ${String(error)}${retryable ? "" : " (unrecoverable; fix config or quit rather than retrying)"}` };
+            }
+            await store.save(undefined, true);
+            closed = false;
+          }
+        }
+      }
+      limit = policy.maxAttemptsPerStep;
+      manualRetry = false;
+      if (closed) await closeStep();
+      if (interrupt?.aborted && !waitingFor(state) && params.interactive && state.budget.stepsUsed < state.budget.maxTurns) {
+        state.pending = { kind: "paused", code: "interrupted_at_boundary" };
+        await store.save();
+      }
+      if (!waitingFor(state)) yield { type: "step", state };
+    }
+  } catch (error) {
+    if (error instanceof RunSignalled || params.shutdown?.aborted) {
+      const signal = String(params.shutdown?.reason ?? String(error));
+      const code = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[signal] ?? 130;
+      await finish("signal", code, signal);
+      return;
+    }
+    await finish("fatal", 1, String(error));
+    throw error;
+  }
+}
+
+type StepContext = {
+  call(site: CallSite, agent: AgentRoleName, task: string, schema?: unknown, recoveryTask?: string): Promise<string | undefined>;
+  record(entry: Omit<AgentOutput, "index" | "outputPath">, questionId?: number): Promise<LedgerEntry>;
+  ask(text: string, source: Question["source"]): Promise<LedgerEntry>;
+  hydrateResults(): Promise<void>;
+};
+
+class InvalidDispatchError extends Error {}
+
+function isUserInterruption(error: unknown): boolean {
+  return error instanceof AttemptAborted || error instanceof AgentInterruptedError && error.reason === "aborted";
+}
+
+function failureCode(error: unknown): string {
+  if (error instanceof AttemptAborted) return "attempt_aborted";
+  if (error instanceof AgentInterruptedError) return "interrupted";
+  return "backend-transient";
+}
+
+async function executeHandoff(
+  params: RunOrchestrationParams, context: StepContext, dispatch: Dispatch,
+  outputs: AgentOutput[], latest: JudgeDecisionRecord | undefined,
+  addDecision: (record: JudgeDecisionRecord | undefined) => Promise<void>
+): Promise<boolean> {
+  const agent = dispatch.nextAgent as AgentRoleName;
+  const targetName = toAgentName(agent);
+  await params.log.appendTrace({ agent: "Supervisor Agent", phase: "handoff", status: "started", summary: `Supervisor selected ${targetName}.`, fromAgent: "Supervisor Agent", toAgent: targetName, input: dispatch.task });
+
+  let output: string | undefined;
+  let status: AgentOutputStatus = "completed";
+  let summary = `${targetName} returned output to Supervisor.`;
+  let kind: AgentOutputKind = "agent_output";
+  try {
+    output = await context.call("agent", agent, buildAgentTask(params, agent, dispatch.task, outputs, latest),
+      agent === "judge" ? judgeJsonSchema : undefined, dispatch.task);
+  } catch (error) {
+    if (error instanceof AttemptAborted) throw error;
+    const recovered = recoverAgentFailure(targetName, dispatch.task, error);
+    ({ output, summary, kind } = recovered);
+    status = "failed";
+    if (error instanceof BackendTransientError || isUserInterruption(error)) {
+      await context.record({ agent: targetName, task: dispatch.task, output, kind, status });
+      if (params.interactive) throw error;
+      return false;
+    }
+  }
+
+  const entry = await context.record({ agent: targetName, task: dispatch.task, output, kind, status });
+  let judgeRecord: JudgeDecisionRecord | undefined;
+  if (agent === "judge" && status === "completed") {
+    const settled = await settleJudgeDecision(params, context, dispatch, outputs, output, entry);
+    output = settled.output;
+    judgeRecord = settled.record;
+    await addDecision(judgeRecord);
+  }
+  await params.log.appendTrace({ agent: targetName, phase: "handoff", status, summary, fromAgent: targetName, toAgent: "Supervisor Agent", input: dispatch.task, output, ...(judgeRecord ? { metadata: judgeDecisionMetadata(judgeRecord) } : {}) });
+  return true;
 }
 
 /**
@@ -251,7 +569,7 @@ function validateDispatchPrerequisites(
 
   const hasAgent = (name: string) =>
     outputs.some(
-      (entry) => entry.agent === name && entry.status === "completed" && (entry.output ?? "").trim().length > 0
+      (entry) => entry.agent === name && entry.status === "completed" && hasOutputText(entry)
     );
 
   if (dispatch.nextAgent === "critic" && !hasAgent("Builder Agent")) {
@@ -273,6 +591,7 @@ function validateDispatchPrerequisites(
  */
 async function settleJudgeDecision(
   params: RunOrchestrationParams,
+  context: StepContext,
   dispatch: Dispatch,
   outputs: AgentOutput[],
   firstOutput: string | undefined,
@@ -280,29 +599,37 @@ async function settleJudgeDecision(
 ): Promise<{
   output: string | undefined;
   record: JudgeDecisionRecord | undefined;
-  humanRecord?: JudgeDecisionRecord;
 }> {
   const firstCheck = checkJudgeOutput(firstOutput);
   if (firstCheck.record) {
     return { output: firstOutput, record: { ...firstCheck.record, outputIndex: firstEntry.index } };
   }
 
-  await recordJudgeProtocolFailure(params, dispatch, outputs, firstOutput, firstCheck.error);
+  await recordJudgeProtocolFailure(params, context, dispatch, firstOutput, firstCheck.error);
 
   const retryTask = buildJudgeRetryTask(firstOutput, firstCheck.error);
   let retryOutput: string | undefined;
   let retryKind: AgentOutputKind = "judge_retry";
   try {
-    retryOutput = await getAgentBackend(params, "judge").runAgent(
-      buildRunParams(params, "judge", retryTask, judgeJsonSchema)
-    );
+    retryOutput = await context.call("judge_retry", "judge", retryTask, judgeJsonSchema, dispatch.task);
   } catch (error) {
-    const recovered = recoverAgentFailure(toAgentName("judge"), retryTask, error);
-    retryOutput = recovered.output;
-    retryKind = recovered.kind;
+    if (error instanceof RunSignalled || error instanceof AttemptAborted) throw error;
+    if (isUserInterruption(error)) {
+      await context.record({
+        agent: toAgentName("judge"), task: retryTask, output: String(error), kind: "interrupted", status: "failed"
+      });
+      throw error;
+    }
+    retryOutput = String(error);
+    retryKind = "runtime_block";
+    if (error instanceof PermissionBlockedError || error instanceof AgentInterruptedError) {
+      const recovered = recoverAgentFailure(toAgentName("judge"), retryTask, error);
+      retryOutput = recovered.output;
+      retryKind = recovered.kind;
+    }
   }
 
-  const retryEntry = await recordOutput(params, outputs, {
+  const retryEntry = await context.record({
     agent: toAgentName("judge"),
     task: retryTask,
     output: retryOutput,
@@ -315,24 +642,12 @@ async function settleJudgeDecision(
     return { output: retryOutput, record: { ...retryCheck.record, outputIndex: retryEntry.index } };
   }
 
-  await recordJudgeProtocolFailure(params, dispatch, outputs, retryOutput, retryCheck.error);
+  await recordJudgeProtocolFailure(params, context, dispatch, retryOutput, retryCheck.error);
 
+  await context.hydrateResults();
   const question = buildJudgeEscalationQuestion(retryOutput, retryCheck.error, outputs);
-  const answer = await params.askHuman(question);
-  const humanEntry = await recordOutput(params, outputs, {
-    agent: "Human",
-    task: question,
-    output: answer,
-    kind: "human_answer",
-    status: "completed"
-  });
-
-  const humanRecord = resolveHumanJudgeRecord(answer);
-  return {
-    output: retryOutput,
-    record: undefined,
-    humanRecord: humanRecord ? { ...humanRecord, outputIndex: humanEntry.index } : undefined
-  };
+  await context.ask(question, "judge");
+  return { output: retryOutput, record: undefined };
 }
 
 /**
@@ -377,14 +692,14 @@ function checkJudgeOutput(output: string | undefined): JudgeCheckResult {
  */
 async function recordJudgeProtocolFailure(
   params: RunOrchestrationParams,
+  context: StepContext,
   dispatch: Dispatch,
-  outputs: AgentOutput[],
   output: string | undefined,
   protocolError: string
 ): Promise<void> {
   const feedback = buildJudgeProtocolFailureFeedback(protocolError);
   await params.log.appendTrace({ agent: "Runtime", phase: "error", status: "failed", summary: feedback, input: dispatch.task, output });
-  await recordOutput(params, outputs, {
+  await context.record({
     agent: "Runtime",
     task: dispatch.task,
     output: feedback,
@@ -412,16 +727,18 @@ function judgeDecisionMetadata(record: JudgeDecisionRecord): Record<string, unkn
  */
 async function requestDispatch(
   params: RunOrchestrationParams,
+  context: StepContext,
   outputs: AgentOutput[],
   step: number,
-  latestJudgeDecision: JudgeDecisionRecord | undefined
+  latestJudgeDecision: JudgeDecisionRecord | undefined,
+  canRetry: () => boolean
 ): Promise<Dispatch> {
   let task = buildDispatchTask(params, outputs, step, latestJudgeDecision);
   let lastOutput = "";
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const backend = getAgentBackend(params, "supervisor");
-    const dispatchText = await backend.runAgent(buildRunParams(params, "supervisor", task, dispatchJsonSchema));
+    if (attempt > 1 && !canRetry()) break;
+    const dispatchText = await context.call("dispatch", "supervisor", task, dispatchJsonSchema);
     lastOutput = dispatchText ?? "";
 
     const structured = parseStructuredJson(dispatchOutputSchema, dispatchText);
@@ -437,17 +754,7 @@ async function requestDispatch(
     task = buildDispatchRetryTask(lastOutput, structured.error, !structured.sawJson);
   }
 
-  throw new Error(`Supervisor returned invalid dispatch format after retry. Output: ${lastOutput}`);
-}
-
-/**
- * 返回某个角色调用时下发给 backend 的输出 schema：只有 Judge 有，其余角色输出自由文本。
- */
-function effectiveAgentOutputSchema(
-  params: RunOrchestrationParams,
-  agent: AgentRoleName
-): unknown | undefined {
-  return agent === "judge" ? judgeJsonSchema : undefined;
+  throw new InvalidDispatchError(`Supervisor returned invalid dispatch format after retry. Output: ${lastOutput}`);
 }
 
 // NEXT_AGENT 必须独占一行，散文或回显的协议模板（如 `NEXT_AGENT: builder | critic | ...`）都不会匹配；有多行时取最后一行。
@@ -471,7 +778,7 @@ function parseDispatch(value: string | undefined): Dispatch | undefined {
     return undefined;
   }
 
-  return { nextAgent: agentLine[1].toLowerCase() as DispatchAgent, task };
+  return { nextAgent: agentLine[1].toLowerCase() as Dispatch["nextAgent"], task };
 }
 
 /**
@@ -506,7 +813,7 @@ function recoverAgentFailure(
   agentName: string,
   task: string,
   error: unknown
-): { output: string; summary: string; kind: Extract<AgentOutputKind, "blocked" | "interrupted"> } {
+): { output: string; summary: string; kind: Extract<AgentOutputKind, "blocked" | "interrupted" | "runtime_block"> } {
   if (error instanceof AgentInterruptedError) {
     return {
       output: buildAgentInterruptedOutput(agentName, task, error.reason, error.limit),
@@ -520,6 +827,9 @@ function recoverAgentFailure(
       summary: `${agentName} was blocked by permissions and returned control to Supervisor.`,
       kind: "blocked"
     };
+  }
+  if (error instanceof BackendTransientError) {
+    return { output: error.message, summary: `${agentName} did not deliver.`, kind: "runtime_block" };
   }
   throw error;
 }
@@ -544,26 +854,31 @@ function isPermissionBlockedError(error: unknown): boolean {
  */
 async function recordOutput(
   params: RunOrchestrationParams,
-  outputs: AgentOutput[],
-  entry: {
-    agent: string;
-    task: string;
-    output: string | undefined;
-    kind: AgentOutputKind;
-    status: AgentOutputStatus;
-  }
-): Promise<AgentOutput> {
-  const index = outputs.length + 1;
+  store: RunStore,
+  entry: Omit<AgentOutput, "index" | "outputPath">,
+  options: { attemptId?: number; questionId?: number } = {}
+): Promise<LedgerEntry> {
+  const { state } = store;
+  const index = (state.ledger.at(-1)?.index ?? 0) + 1;
+  const metadata = {
+    step: state.cursor.step, attemptId: options.attemptId ?? state.budget.calls.attempted,
+    questionId: options.questionId, outputHash: outputDigest(entry.output),
+    hasOutputText: Boolean(entry.output?.trim())
+  };
   let outputPath: string | undefined;
   try {
-    outputPath = await params.log.writeAgentOutput({ index, ...entry });
+    outputPath = await params.log.writeAgentOutput({ index, ...entry, state: metadata });
   } catch (error) {
     outputPath = undefined;
     await reportOutputWriteFailure(params, index, entry.agent, error);
   }
 
-  const record: AgentOutput = { index, ...entry, outputPath };
-  outputs.push(record);
+  const record: LedgerEntry = {
+    index, ...entry, ...metadata, outputPath, summary: summarizeOutputForManifest({ index, ...entry }),
+    ...(outputPath ? {} : { bodySource: "inline" as const })
+  };
+  state.ledger.push(record);
+  await store.save({ type: "output_committed", entry: record });
   return record;
 }
 
