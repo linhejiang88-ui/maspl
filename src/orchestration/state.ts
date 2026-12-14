@@ -19,7 +19,14 @@ export type Pending = {
 };
 export type ExitReason = "done" | "stopped" | "quit" | "budget_exhausted" | "signal" | "fatal" | "backend_unavailable";
 export type LedgerEntry = AgentOutput & { attemptId: number; step: number; summary: string; questionId?: number };
-export type RunIdentity = { runId: string; goal: string; workingDirectory: string; rolesHash?: string };
+export type RunIdentity = {
+  runId: string;
+  goal: string;
+  workingDirectory: string;
+  rolesHash?: string;
+  /** 只读诊断：本次运行读取的配置来源（相对引用值）。不参与恢复判定；旧快照缺省按空处理。 */
+  rolesSources?: string[];
+};
 export type RunState = RunIdentity & {
   startedAt: string;
   revision: number;

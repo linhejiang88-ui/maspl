@@ -7,7 +7,8 @@ export const commands = "status | steps [n] | tail [n] | budget | continue | ret
 export function describeState(state: RunState): string {
   const pending = waitingFor(state);
   const status = state.exit?.reason ?? pending?.code ?? pending?.kind ?? state.cursor.phase;
-  return `${state.runId} step ${state.cursor.step} ${status} | ${state.budget.stepsUsed}/${state.budget.maxTurns} steps | ${state.ledger.length} entries${state.inconsistent ? " | inconsistent" : ""}`;
+  const base = `${state.runId} step ${state.cursor.step} ${status} | ${state.budget.stepsUsed}/${state.budget.maxTurns} steps | ${state.ledger.length} entries${state.inconsistent ? " | inconsistent" : ""}`;
+  return state.rolesSources?.length ? `${base}\nroles sources: ${state.rolesSources.join(", ")}` : base;
 }
 
 export function parseCommand(input: string): LoopCommand | undefined {
@@ -34,6 +35,7 @@ export function printState(view: string, state: RunState): boolean {
       console.log(JSON.stringify({
         runId: state.runId, step: state.cursor.step, pending: waitingFor(state), exit: state.exit,
         budget: state.budget, breaker: state.breaker, ledgerCount: state.ledger.length,
+        rolesSources: state.rolesSources ?? [],
         inconsistent: state.inconsistent ?? false
       }, null, 2));
       break;

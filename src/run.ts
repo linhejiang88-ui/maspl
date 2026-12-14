@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { getBackends } from "./backend/index.js";
-import { parseRolesConfig } from "./config/roles.js";
+import { loadRolesConfig } from "./config/roles.js";
 import { createRunId, createSessionLog } from "./logging/session-log.js";
 import { orchestrationSteps } from "./orchestration/loop.js";
 import { acquireRun, runOccupied } from "./orchestration/run-lock.js";
@@ -58,9 +57,7 @@ async function selectRun(workspace: string, options: RunOptions, interactive: bo
 
 export async function runMaspl(options: RunOptions): Promise<RunResult> {
   const { taskName, workspace } = resolveProjectWorkspace(options);
-  const raw = await readFile(path.resolve(options.rolesPath), "utf8");
-  const roles = parseRolesConfig(raw, options.rolesPath);
-  const rolesHash = createHash("sha256").update(raw).digest("hex");
+  const { roles, sources, rolesHash } = await loadRolesConfig(options.rolesPath);
   const interactive = Boolean(process.stdin.isTTY && !options.autoPassHuman);
   const autoPassHuman = !interactive || (options.autoPassHuman ?? roles.runtime.autoPassHuman);
   const existing = await selectRun(workspace, options, interactive);
@@ -103,7 +100,10 @@ export async function runMaspl(options: RunOptions): Promise<RunResult> {
       await ensureWorkspace(workingDirectory);
     }
 
-    const state = recovered ?? createRunState({ runId, goal, workingDirectory, rolesHash }, options.maxTurns ?? roles.runtime.maxTurns);
+    const state = recovered ?? createRunState(
+      { runId, goal, workingDirectory, rolesHash, rolesSources: sources.map((entry) => entry.ref) },
+      options.maxTurns ?? roles.runtime.maxTurns
+    );
     if (options.extend) {
       extendBudget(state, options.extend, "cli");
       if (state.pending?.kind === "budget") state.pending = undefined;
@@ -160,7 +160,8 @@ function askWithSignal(ask: (question: string) => Promise<string>, signal: Abort
   };
 }
 
-function validateResume(state: RunState, options: RunOptions, rolesHash: string): void {
+/** 导出供测试断言恢复身份校验；运行路径仍只在 runMaspl 内调用。 */
+export function validateResume(state: RunState, options: RunOptions, rolesHash: string): void {
   const differences = [];
   if (state.rolesHash !== rolesHash) differences.push("roles fingerprint");
   if (options.goal !== undefined && options.goal !== state.goal) differences.push("goal");

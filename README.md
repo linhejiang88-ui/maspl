@@ -57,7 +57,7 @@ node dist/cli.js run \
   --roles agentroles.yaml
 ```
 
-仓库根目录的 `agentroles.yaml` 是默认角色配置（四个角色的 prompt、权限、工具范围、运行预算和 backend），在别的项目里使用时复制一份再按需修改。
+四个角色的 prompt 正文在 `src/roles/<role>/prompt.md`（唯一来源）；仓库根目录的 `agentroles.yaml` 是默认编排，用 `role:` 引用它们，只声明 backend、model、权限、工具范围与运行预算。换任务时复制一份编排（或 `src/roles/agentroles/` 下的现成 preset）只改参数；任务级约定用 `promptAppendFile` 补片段，不要复制整段角色 prompt。引用语法见 `src/roles/README.md`。
 
 免构建运行：`npm run dev -- run --task-name ... --goal ... --roles agentroles.yaml`。
 
@@ -80,7 +80,9 @@ node dist/cli.js run \
 
 MASPL 只有两个配置入口：本地 Codex / Claude Code 环境，以及 `agentroles.yaml`。
 
-`agentroles.yaml` 定义每个 Agent 的 prompt、backend、权限、工具、运行预算，以及 Judge 的输出协议。Agent 之间的行为差异全部写在这里，Runtime 不按任务文本推断执行模式，也没有内置的"先出计划、再批准执行"门禁。
+角色分工写在 `src/roles/<role>/prompt.md`（通用纪律，改一处对所有引用它的配置生效）；`agentroles.yaml` 及其 preset 只做编排：每个 Agent 用哪份 prompt（`role` / `promptFile`，可用 `promptPrepend(File)` / `promptAppend(File)` 补片段）、backend、权限、工具与运行预算。Judge 的输出协议由 Runtime 内置决策表下发。Runtime 不按任务文本推断执行模式，也没有内置的"先出计划、再批准执行"门禁。
+
+现成 preset：`src/roles/agentroles/agentroles_simple_chinese_emo.yaml`（四角色纯引用，只含编排参数）。恢复指纹覆盖编排文件与全部被引用的 prompt 文件：改任何一处，旧 run 都不能静默续跑。
 
 ### Backend
 
@@ -260,7 +262,7 @@ macOS 可用 `caffeinate -s maspl run ...` 保持运行，也可用 launchd 的 
 
 | 目录 | 内容 |
 | --- | --- |
-| `examples/item_tagging` | 商品打标任务的 `agentroles.yaml` |
+| `examples/item_tagging` | 商品打标任务的 `agentroles.yaml`（自包含内联 prompt 示例） |
 | `examples/simple_chinese_emo` | 中文情感分类评测任务（离线微调方案），含 `task.yaml`、数据和 `code/v{n}` 版本交付；预算台账由 Supervisor 记在派发消息里 |
 
 ## 开发

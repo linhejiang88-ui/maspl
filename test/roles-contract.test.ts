@@ -1,13 +1,14 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseRolesConfig } from "../src/config/roles.js";
+import { loadRolesConfig } from "../src/config/roles.js";
 import { checkJudgeStructuredPayload, jsonObjectSchema, parseStructuredJson } from "../src/orchestration/protocols.js";
+import type { RolesConfig } from "../src/types.js";
 
 type RolesFile = {
   source: string;
-  raw: string;
+  config: RolesConfig;
 };
 
 const judgeExamplePattern = /\{"decision"[^{}]*\}/g;
@@ -22,13 +23,23 @@ async function collectRolesFiles(): Promise<RolesFile[]> {
       }
     }
   }
+  // 引用式 preset：契约断言必须跑物化后的 prompt，否则 preset 没有 judge JSON 示例，测试失真。
+  const presetsDir = path.resolve("src/roles/agentroles");
+  if (existsSync(presetsDir)) {
+    for (const entry of await readdir(presetsDir, { withFileTypes: true })) {
+      if (entry.isFile() && /\.ya?ml$/.test(entry.name)) {
+        candidates.push(path.join(presetsDir, entry.name));
+      }
+    }
+  }
 
   const files: RolesFile[] = [];
   for (const candidate of candidates) {
     if (!existsSync(candidate)) {
       continue;
     }
-    files.push({ source: path.relative(process.cwd(), candidate), raw: await readFile(candidate, "utf8") });
+    const { roles } = await loadRolesConfig(candidate);
+    files.push({ source: path.relative(process.cwd(), candidate), config: roles });
   }
   return files;
 }
@@ -66,7 +77,7 @@ describe("shipped roles contract", () => {
   it("declares no role outputSchema, since the Runtime ignores all of them", async () => {
     const failures: string[] = [];
     for (const file of await collectRolesFiles()) {
-      const config = parseRolesConfig(file.raw, file.source);
+      const config = file.config;
       for (const role of ["supervisor", "builder", "critic", "judge"] as const) {
         if (config[role].outputSchema) {
           failures.push(`${file.source}: ${role}.outputSchema must be removed, the Runtime ignores it`);
@@ -80,7 +91,7 @@ describe("shipped roles contract", () => {
   it("keeps every judge prompt example compliant with the built-in contract", async () => {
     const failures: string[] = [];
     for (const file of await collectRolesFiles()) {
-      const config = parseRolesConfig(file.raw, file.source);
+      const config = file.config;
       const examples = config.judge.prompt.match(judgeExamplePattern) ?? [];
       if (examples.length === 0) {
         failures.push(`${file.source}: judge prompt has no {"decision":...} example`);

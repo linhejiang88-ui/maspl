@@ -30,7 +30,7 @@ The goal is to let agents drive execution, critique, judgment, and human interac
 MASPL has only two configuration surfaces:
 
 1. Local Codex and Claude Code are installed, authenticated, configured with working LLM access, available on `PATH`, and able to execute successfully.
-2. `agentroles.yaml` defines each agent's prompt, backend, permissions, tools, runtime budget, and critic/judge protocol.
+2. Role prompts live in `src/roles/<role>/prompt.md`; `agentroles.yaml` (and presets under `src/roles/agentroles/`) orchestrate them: which prompt each agent uses (`role` / `promptFile`, plus `promptPrepend(File)` / `promptAppend(File)` fragments), backend, permissions, tools, and runtime budget. The judge protocol is injected by the Runtime's built-in decision table.
 
 Backends are local execution adapters. MASPL reuses the local CLI environment, authentication, workspace, and permissions instead of managing a remote agent runtime. Codex is integrated through the [Codex SDK](https://github.com/openai/codex/tree/main/sdk); Claude is integrated through the local Claude Code CLI/SDK environment.
 
@@ -59,7 +59,7 @@ pnpm run build
 
 ## Configure Roles
 
-The `agentroles.yaml` at the repository root is the default roles file: prompts, permissions, tool scopes, runtime budget, and backend defaults for the four agents. To use MASPL in another project, copy it and edit as needed.
+The four role prompts live in `src/roles/<role>/prompt.md` (single source of truth). The `agentroles.yaml` at the repository root is the default orchestration: it references them with `role:` and only declares permissions, tool scopes, runtime budget, and backend defaults. To run another task, copy an orchestration file (or a ready-made preset from `src/roles/agentroles/`, e.g. `agentroles_simple_chinese_emo.yaml`) and edit the parameters; add task-specific conventions with `promptAppendFile` fragments instead of copying whole role prompts. See `src/roles/README.md` for the reference syntax. The resume fingerprint covers the orchestration file and every referenced prompt file.
 
 ## Run
 

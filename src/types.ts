@@ -24,6 +24,11 @@ type NamedAgentRole = AgentRole & {
 
 export type BackendName = "claude" | "codex";
 
+/** 一次加载实际读取的配置来源：ref 是配置里声明的相对引用值（入口为 basename），path 是解析后的绝对路径。 */
+export type RolesSource = { ref: string; path: string; hash: string };
+
+export type LoadedRoles = { roles: RolesConfig; sources: RolesSource[]; rolesHash: string };
+
 /** 历史产出的渲染方式：`full` 全文，`manifest` 清单 + 按需读文件。 */
 export type ContextMode = "full" | "manifest";
 

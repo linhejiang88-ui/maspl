@@ -1,0 +1,78 @@
+# simple_chinese_emo 的纯编排 preset：四个角色直接应用 src/roles/ 下的任务变体 prompt
+# （从 examples/simple_chinese_emo/agentroles.yaml 逐字拆出，含数据可见性、code/v{n} 盖章、
+# 预算台账与逐 label 诊断等任务级约定），本文件只声明编排参数，不含任何 prompt 正文。
+#
+# 运行：
+#   node dist/cli.js run -t simple_chinese_emo \
+#     -g "按 examples/simple_chinese_emo/task.yaml 构建 8 类中文情绪分类器，使 data/eval.csv 上的 macro-F1 尽量高；验收线、轮次上限与预算以 task.yaml 为准。" \
+#     -r src/roles/agentroles/agentroles_simple_chinese_emo.yaml
+#
+# 换任务复用通用角色时，把 promptFile 换回 role: <name>（通用纪律），
+# 任务级约定用 promptAppendFile 补只含项目事实的薄片段，不要复制整段角色 prompt。
+version: 1
+
+supervisor:
+  backend: codex
+  model: inherit
+  permissionMode: plan
+  description: Read-only dispatcher for the simple_chinese_emo loop; routes Builder, Critic, Judge, and the Human gates without editing files.
+  tools: []
+  promptFile: supervisor/train_bert_supervisor_prompt.md
+
+builder:
+  backend: codex
+  model: inherit
+  permissionMode: acceptEdits
+  sandboxMode: danger-full-access
+  description: Full-access executor on the inherited model; trains the offline classifier and stamps each round's deliverable into code/v{n}.
+  tools:
+    - Read
+    - Grep
+    - Glob
+    - Bash
+    - Edit
+    - MultiEdit
+    - Write
+  promptFile: builder/train_bert_builder_prompt.md
+
+critic:
+  backend: codex
+  model: inherit
+  permissionMode: acceptEdits
+  description: Validation executor on the inherited model; reruns the entry command on the full eval set without touching code or data.
+  tools:
+    - Read
+    - Grep
+    - Glob
+    - Bash
+  promptFile: critic/eval_bert_critic_prompt.md
+
+judge:
+  backend: codex
+  model: inherit
+  permissionMode: plan
+  description: Read-only verdict normalizer on the inherited model; reads Critic's eval evidence and the round/budget ledger from the dispatch.
+  tools:
+    - Read
+    - Grep
+    - Glob
+  promptFile: judge/eval_bert_judge_prompt.md
+
+runtime:
+  backend: codex
+  # 主循环每次派发 agent 或问 Human 都算一步：8 轮 × (builder+critic+judge) = 24 步，
+  # 再加 start / 采纳确认 / failure gate、基线恢复轮与重跑，30 步不够。
+  maxTurns: 45
+  timeoutMs: 1800000
+  # builder -> critic -> judge 流水线纪律：没有 Builder 产出时禁止派发 Critic，
+  # 没有 Builder/Critic 产出时禁止派发 Judge，避免 Supervisor 编造上游结果。
+  requireUpstreamOutput: true
+  allowedTools:
+    - Read
+    - Grep
+    - Glob
+    - Bash
+    - Edit
+    - MultiEdit
+    - Write
+  disallowedTools: []
