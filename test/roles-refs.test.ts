@@ -70,7 +70,8 @@ describe("builtinRolesDir", () => {
 
 describe("loadRolesConfig materialization", () => {
   it("reproduces the pre-change default config byte-for-byte (frozen fixture)", async () => {
-    // prompt 正文有意的改动需要同步重生成该 fixture（scripts/freeze-default-roles-fixture.mts），
+    // prompt 正文有意的改动需同步重生成该 fixture：取 loadRolesConfig("agentroles.yaml") 的
+    // 返回值覆盖 test/__fixtures__/default-roles.resolved.json，
     // 但 MUST NOT 用它掩盖调度行为变化。
     const fixture = JSON.parse(
       await readFile(path.join(repoRoot, "test/__fixtures__/default-roles.resolved.json"), "utf8")

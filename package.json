@@ -7,7 +7,7 @@
     "maspl": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-roles-assets.mjs",
+    "build": "tsc -p tsconfig.json && mkdir -p dist/roles && cp -R src/roles/. dist/roles/",
     "dev": "tsx src/cli.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
