@@ -96,7 +96,7 @@ export async function createSessionLog(params: {
   runId?: string;
 }): Promise<SessionLog> {
   const runId = params.runId ?? createRunId();
-  const dir = path.join(params.workspace, ".maspl", "runs", runId);
+  const dir = path.join(params.workspace, ".orel", "runs", runId);
   const logPath = path.join(dir, "session.md");
   const resultPath = path.join(dir, "result.md");
   const workingDirectory = params.workingDirectory ?? params.workspace;
@@ -109,7 +109,7 @@ export async function createSessionLog(params: {
   const existingLog = await readExisting(logPath);
   if (!existingLog) await writeFile(
     logPath,
-    `# MASPL Session ${runId}
+    `# OREL Session ${runId}
 
 ## Goal
 ${params.goal}
@@ -412,7 +412,7 @@ function registerAgentSession(params: {
       return existing;
     }
 
-    const generatedSessionId = `maspl-${params.runId}-${params.agent}-${randomUUID()}`;
+    const generatedSessionId = `orel-${params.runId}-${params.agent}-${randomUUID()}`;
     const generated: AgentSessionRecord = {
       agent: params.agent,
       sessionId: generatedSessionId,
@@ -518,12 +518,12 @@ function formatResult(params: {
   finalResultPath: string;
 }): string {
   const relativeResultPath = path.relative(params.workspace, params.resultPath);
-  return `# MASPL Result
+  return `# OREL Result
 
 ## Current Working Directory
 ${params.workingDirectory}
 
-## MASPL Workspace
+## OREL Workspace
 ${params.workspace}
 
 ## Final Result Document
@@ -536,7 +536,7 @@ ${params.resultPath}
 ${params.body.trim() || "(no final output)"}
 
 ## How To Use Or Verify
-Use the files, paths, and commands described in "Output And Usage" above. The final result document is stored at \`${path.relative(params.workspace, params.finalResultPath)}\` inside the MASPL workspace. MASPL also keeps an internal run copy at \`${relativeResultPath}\` inside the run directory.
+Use the files, paths, and commands described in "Output And Usage" above. The final result document is stored at \`${path.relative(params.workspace, params.finalResultPath)}\` inside the OREL workspace. OREL also keeps an internal run copy at \`${relativeResultPath}\` inside the run directory.
 `;
 }
 

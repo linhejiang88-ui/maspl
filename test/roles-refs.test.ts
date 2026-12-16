@@ -17,7 +17,7 @@ const presetPath = path.join(repoRoot, "src/roles/agentroles/agentroles_simple_c
 
 const tempDirs: string[] = [];
 async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "maspl-roles-refs-"));
+  const dir = await mkdtemp(path.join(os.tmpdir(), "orel-roles-refs-"));
   tempDirs.push(dir);
   return dir;
 }

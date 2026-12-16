@@ -148,7 +148,7 @@ const allowedRoleKeys = [
 
 /**
  * 随包内置角色目录：由本模块位置推导（src/config → src/roles，dist/config → dist/roles），
- * 与 process.cwd() 无关——maspl run 的 cwd 是用户工程目录，不是包安装位置。
+ * 与 process.cwd() 无关——orel run 的 cwd 是用户工程目录，不是包安装位置。
  */
 export function builtinRolesDir(): string {
   return fileURLToPath(new URL("../roles/", import.meta.url));

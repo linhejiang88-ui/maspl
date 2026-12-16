@@ -73,7 +73,7 @@ describe("createLoggedAskHuman", () => {
       { value: "", label: "Use default / leave blank" },
       { value: "择校", label: "择校" },
       { value: "政策了解", label: "政策了解" },
-      { value: "__MASPL_CUSTOM_ANSWER__", label: "Other / custom answer" }
+      { value: "__OREL_CUSTOM_ANSWER__", label: "Other / custom answer" }
     ]);
   });
 
@@ -128,7 +128,7 @@ Default if blank：3`);
         { value: "", label: "Use default / leave blank" },
         { value: "择校", label: "择校" },
         { value: "政策了解", label: "政策了解" },
-        { value: "__MASPL_CUSTOM_ANSWER__", label: "Other / custom answer" }
+        { value: "__OREL_CUSTOM_ANSWER__", label: "Other / custom answer" }
       ],
       initialValue: "",
       maxItems: 4
@@ -180,7 +180,7 @@ Default if blank: 2`)
           label: "Do not execute - stop after the approved scope."
         },
         { value: "Run the full eval now.", label: "Run the full eval now." },
-        { value: "__MASPL_CUSTOM_ANSWER__", label: "Other / custom answer" }
+        { value: "__OREL_CUSTOM_ANSWER__", label: "Other / custom answer" }
       ],
       initialValue: "",
       maxItems: 4
@@ -262,7 +262,7 @@ Answer: 报告 + 表格附录：兼顾阅读和结构化复用。`);
   });
 
   it("allows a custom answer from an option prompt", async () => {
-    mockedSelect.mockResolvedValueOnce("__MASPL_CUSTOM_ANSWER__");
+    mockedSelect.mockResolvedValueOnce("__OREL_CUSTOM_ANSWER__");
     mockedText.mockResolvedValueOnce("custom scope details");
 
     const askHuman = createCliAskHuman();

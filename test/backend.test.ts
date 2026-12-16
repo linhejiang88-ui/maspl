@@ -167,7 +167,7 @@ describe("permission error normalization", () => {
 });
 
 async function createParams(name: string): Promise<Omit<AgentRunParams, "agent" | "task">> {
-  const workspace = path.join("/private/tmp", `maspl-backend-${name}-${process.pid}`);
+  const workspace = path.join("/private/tmp", `orel-backend-${name}-${process.pid}`);
   await mkdir(workspace, { recursive: true });
   const log = await createSessionLog({ workspace, goal: "test", runId: name });
   return {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionLog } from "../src/logging/session-log.js";
 
-const workspace = path.join("/private/tmp", `maspl-test-${process.pid}`);
+const workspace = path.join("/private/tmp", `orel-test-${process.pid}`);
 
 afterEach(async () => {
   // Left in place intentionally when cleanup fails; /private/tmp is ephemeral.
@@ -54,7 +54,7 @@ describe("createSessionLog", () => {
     });
 
     const content = await readFile(log.path, "utf8");
-    expect(content).toContain("# MASPL Session test-run");
+    expect(content).toContain("# OREL Session test-run");
     expect(content).toContain("ship it");
     expect(content).toContain("## Result Artifact");
     expect(content).toContain("## SDK Message");
@@ -89,7 +89,7 @@ describe("createSessionLog", () => {
     expect(log.finalResultPath).toBe(finalResultPath);
     expect(result).toContain("## Current Working Directory");
     expect(result).toContain(workingDirectory);
-    expect(result).toContain("## MASPL Workspace");
+    expect(result).toContain("## OREL Workspace");
     expect(result).toContain(workspace);
     expect(result).toContain("## Final Result Document");
     expect(result).toContain(finalResultPath);
@@ -98,7 +98,7 @@ describe("createSessionLog", () => {
     expect(result).toContain("## Output And Usage");
     expect(result).toContain("created app.js");
     expect(result).toContain("## How To Use Or Verify");
-    expect(result).toContain(".maspl/runs/test-run/result.md");
+    expect(result).toContain(".orel/runs/test-run/result.md");
 
     const agentSessions = JSON.parse(await readFile(log.agentSessionsPath, "utf8"));
     expect(agentSessions.agents.builder.sessionId).toBe(generatedSession.sessionId);
@@ -166,7 +166,7 @@ describe("createSessionLog", () => {
     }
 
     expect(sessionLines).toEqual([expect.stringContaining("real-critic-session")]);
-    expect(sessionLines[0]).not.toContain("maspl-session-print-test-critic");
+    expect(sessionLines[0]).not.toContain("orel-session-print-test-critic");
   });
 
   it("skips SDK lifecycle events that carry neither input nor output", async () => {

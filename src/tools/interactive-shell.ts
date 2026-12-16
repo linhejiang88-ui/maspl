@@ -93,7 +93,7 @@ export async function readCommand(
   signal.addEventListener("abort", close, { once: true });
   try {
     while (!signal.aborted) {
-      const line = await terminal.read(`maspl(${describeState(state)})> `);
+      const line = await terminal.read(`orel(${describeState(state)})> `);
       if (terminal.interrupted() || signal.aborted) return undefined;
       if (line === undefined) return { type: "quit" };
       if (printState(line.trim(), state)) continue;

@@ -1,13 +1,13 @@
 # run-artifacts Specification
 
 ## Purpose
-定义一次 MASPL 运行在磁盘上留下的产出文件：位置、命名、内容契约，以及它们与共享历史条目的对应关系。
+定义一次 OREL 运行在磁盘上留下的产出文件：位置、命名、内容契约，以及它们与共享历史条目的对应关系。
 
 ## Requirements
 
 ### Requirement: 历史产出的文件布局
 
-Runtime MUST 为每条写入共享历史的条目生成一个产出文件，路径为 `<workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md`。`index` MUST 与历史序号一致（从 1 开始，与渲染清单中的序号相同），`agent-slug` MUST 由角色名稳定派生且不含空格。
+Runtime MUST 为每条写入共享历史的条目生成一个产出文件，路径为 `<workspace>/.orel/runs/<run-id>/outputs/<index>-<agent-slug>.md`。`index` MUST 与历史序号一致（从 1 开始，与渲染清单中的序号相同），`agent-slug` MUST 由角色名稳定派生且不含空格。
 
 文件 MUST 包含 `kind`、`status`、当次任务与完整输出原文。输出 MUST NOT 被截断或压缩。输出为 `undefined` 时，文件 MUST 仍然生成并写入 `(no output)` 占位。
 

@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 import { Command, Option } from "commander";
-import { listRuns, resolveProjectWorkspace, runMaspl } from "./run.js";
+import { listRuns, resolveProjectWorkspace, runOrel } from "./run.js";
 import { describeState, printState } from "./tools/interactive-shell.js";
 import type { RunOptions } from "./types.js";
 
 const program = new Command();
 
 program
-  .name("maspl")
-  .description("AI Native local self-play loop with Claude Agent SDK or Codex SDK")
+  .name("orel")
+  .description("Local orchestration of recursive execution loops with Claude Agent SDK or Codex SDK")
   .version("0.1.0");
 
 program
   .command("run")
-  .description("Run one AI Native self-play session")
-  .requiredOption("-t, --task-name <task_name>", "unique task name recorded in the MASPL run")
+  .description("Run one recursive execution loop session")
+  .requiredOption("-t, --task-name <task_name>", "unique task name recorded in the OREL run")
   .option("-g, --goal <goal>", "goal for the Supervisor Agent")
   .option("-r, --roles <path>", "agentroles.yaml path", "agentroles.yaml")
   .option("--max-turns <number>", "override runtime max turns", parsePositiveInt)
@@ -31,13 +31,13 @@ program
   .option("--auto-pass-human", "do not interrupt for NEED_HUMAN: answer with the default assumption and keep running")
   .action(
     async ({ roles, ...options }: Omit<RunOptions, "rolesPath"> & { roles: string }) => {
-      const result = await runMaspl({ ...options, rolesPath: roles });
+      const result = await runOrel({ ...options, rolesPath: roles });
       process.exitCode = result.exitCode;
 
       console.log(`Run ${result.runId} finished.`);
       console.log(`Task name: ${result.taskName}`);
       console.log(`Working directory: ${result.workingDirectory}`);
-      console.log(`MASPL workspace: ${result.workspace}`);
+      console.log(`OREL workspace: ${result.workspace}`);
       console.log(`Session log: ${result.logPath}`);
       console.log(`Agent sessions: ${result.agentSessionsPath}`);
       if (result.result !== undefined) {
@@ -52,7 +52,7 @@ program
 const state = program.command("state").description("Inspect persisted runs");
 for (const view of ["show", "list", "tail"]) {
   state.command(view)
-    .requiredOption("-t, --task-name <task_name>", "MASPL task name")
+    .requiredOption("-t, --task-name <task_name>", "OREL task name")
     .option("-r, --run-id <id>", "run ID")
     .action(async (options: { taskName: string; runId?: string }) => {
       const runs = (await listRuns(resolveProjectWorkspace(options).workspace))

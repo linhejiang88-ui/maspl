@@ -32,7 +32,7 @@ function rolesWith(runtime: {
 }
 
 async function createLog(name: string): Promise<{ workspace: string; log: SessionLog }> {
-  const workspace = path.join("/private/tmp", `maspl-manifest-${name}-${process.pid}`);
+  const workspace = path.join("/private/tmp", `orel-manifest-${name}-${process.pid}`);
   await mkdir(workspace, { recursive: true });
   const log = await createSessionLog({ workspace, goal: "test", runId: `manifest-${name}` });
   return { workspace, log };

@@ -1,7 +1,7 @@
 # run-state-recovery Specification
 
 ## Purpose
-定义一次 MASPL 运行的机器可读状态：账本、游标、停止原因与退出原因，写前日志与快照的落盘契约，跨进程重建与对账规则，以及恢复时的身份校验与跨进程继承项。
+定义一次 OREL 运行的机器可读状态：账本、游标、停止原因与退出原因，写前日志与快照的落盘契约，跨进程重建与对账规则，以及恢复时的身份校验与跨进程继承项。
 
 ## Requirements
 
@@ -225,7 +225,7 @@ Runtime MUST 在每一步向 append-only JSONL 日志写入六类事件：派发
 
 ### Requirement: 未终结运行可被发现
 
-`maspl run -t <task>` MUST 在启动前检查该 task 工作区下是否存在非终结的 run，并 MUST 向用户呈现发现结果与所处状态。
+`orel run -t <task>` MUST 在启动前检查该 task 工作区下是否存在非终结的 run，并 MUST 向用户呈现发现结果与所处状态。
 
 候选发现 MUST 区分活跃持有写锁的 run。活跃 run 可以展示为占用，但 MUST NOT 提供为可恢复候选。
 
@@ -271,7 +271,7 @@ Runtime MUST 在每一步向 append-only JSONL 日志写入六类事件：派发
 
 #### Scenario: 从别的目录恢复
 
-- **GIVEN** 原运行的工作目录是 `/private/tmp/maspl-smoke`，当前 cwd 是仓库根
+- **GIVEN** 原运行的工作目录是 `/private/tmp/orel-smoke`，当前 cwd 是仓库根
 - **WHEN** 恢复该 run
 - **THEN** 后续 Agent 仍在原工作目录执行
 

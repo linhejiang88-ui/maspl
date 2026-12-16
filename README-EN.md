@@ -1,6 +1,6 @@
-# Multi-Agent Self-Play-Loop driven AI-Native workflow
+# OREL: Orchestration of Recursive Execution Loops
 
-MASPL is a local multi-agent self-play CLI for complex optimization tasks, not only coding tasks. It runs four explicit agents:
+OREL is a local CLI that orchestrates recursive execution loops for complex optimization tasks, not only coding tasks. It runs four explicit agents:
 
 - `Supervisor Agent`: receives the user goal and all agent outputs, then decides which agent runs next and what task it should execute.
 - `Builder Agent`: plans and executes concrete steps in the workspace.
@@ -11,7 +11,7 @@ Claude and Codex are backend adapters only. They run the selected agent task; th
 
 ## Use Cases
 
-MASPL is for optimization loops that are still mostly stitched together by humans today:
+OREL is for optimization loops that are still mostly stitched together by humans today:
 
 1. Coding workflow: write or modify code with Claude Code, critique with Codex, iterate until the result is acceptable.
 2. Prompt iteration workflow: analyze documents, write prompts, run test cases, optimize prompts, and repeat until the prompt meets the target.
@@ -21,18 +21,18 @@ The goal is to let agents drive execution, critique, judgment, and human interac
 
 ## Principles
 
-1. Agent-first: MASPL is designed with agents as the core decision and execution layer, not as AI bolted onto a traditional workflow.
+1. Agent-first: OREL is designed with agents as the core decision and execution layer, not as AI bolted onto a traditional workflow.
 2. Minimal agent management: reuse local Codex and Claude Code capabilities through CLI/SDK integration instead of rebuilding bots or coding agents.
 3. Human-in-the-Loop: agents can work automatically, but key uncertainty, approval, and correction points must go back to the human.
 
 ## Configuration
 
-MASPL has only two configuration surfaces:
+OREL has only two configuration surfaces:
 
 1. Local Codex and Claude Code are installed, authenticated, configured with working LLM access, available on `PATH`, and able to execute successfully.
 2. Role prompts live in `src/roles/<role>/prompt.md`; `agentroles.yaml` (and presets under `src/roles/agentroles/`) orchestrate them: which prompt each agent uses (`role` / `promptFile`, plus `promptPrepend(File)` / `promptAppend(File)` fragments), backend, permissions, tools, and runtime budget. The judge protocol is injected by the Runtime's built-in decision table.
 
-Backends are local execution adapters. MASPL reuses the local CLI environment, authentication, workspace, and permissions instead of managing a remote agent runtime. Codex is integrated through the [Codex SDK](https://github.com/openai/codex/tree/main/sdk); Claude is integrated through the local Claude Code CLI/SDK environment.
+Backends are local execution adapters. OREL reuses the local CLI environment, authentication, workspace, and permissions instead of managing a remote agent runtime. Codex is integrated through the [Codex SDK](https://github.com/openai/codex/tree/main/sdk); Claude is integrated through the local Claude Code CLI/SDK environment.
 
 The default roles run every agent (Supervisor, Builder, Critic, and Judge) on Codex. The Claude backend is still supported per role (`backend: claude` in `agentroles.yaml`).
 
@@ -43,7 +43,7 @@ The Codex backend picks a sandbox from the role config: `permissionMode: plan` â
 Both `read-only` and `workspace-write` need Linux unprivileged user namespaces (`bwrap`). On containers that forbid them (DSW images, many Kubernetes nodes, Debian without `kernel.unprivileged_userns_clone=1`), every command fails with `bwrap: No permissions to create a new namespace`, so not even `cat` runs and Builder/Critic cannot produce real results. On such hosts, switch the whole run to a sandbox that does not need namespaces:
 
 ```bash
-MASPL_CODEX_SANDBOX=danger-full-access node dist/cli.js run ...
+OREL_CODEX_SANDBOX=danger-full-access node dist/cli.js run ...
 ```
 
 The variable overrides every role sandbox, including `read-only`, so per-role sandbox isolation degrades to prompt-level constraints. Use it only when the host cannot create a sandbox at all.
@@ -82,10 +82,10 @@ Useful options:
 
 `--auto-pass-human` is for tests and unattended runs: when the Judge returns `NEED_HUMAN` and the Supervisor routes to `nextAgent: "human"`, no interactive prompt opens. The Runtime answers with the `Default if blank` assumption (or the first option) and continues, recording the answer in history with an `AUTO-PASS` marker. The same switch can be pinned in `agentroles.yaml` as `runtime.autoPassHuman: true`; the CLI flag wins.
 
-`--task-name` is required and must be a single path segment. By default, MASPL writes run state inside:
+`--task-name` is required and must be a single path segment. By default, OREL writes run state inside:
 
 ```text
-~/.maspl/project/<task_name>/
+~/.orel/project/<task_name>/
 ```
 
 ## Multi-Agent Flow
@@ -112,7 +112,7 @@ The Runtime only parses Supervisor dispatch:
 
 The dispatch format is machine-checked against a JSON Schema that the Runtime injects into every dispatch turn, and `task` must not be empty or whitespace. The Codex backend converts that schema into the form OpenAI Structured Outputs strict mode requires (see `outputSchema` below) and passes it as `outputSchema` for constrained decoding. The legacy `NEXT_AGENT:`/`TASK:` line format is still accepted as a fallback, but only for output that is not a whole JSON document: a whole-JSON answer that fails validation is retried as a JSON protocol error instead of being searched for `NEXT_AGENT:` lines. The line format needs `NEXT_AGENT: <agent>` on a line of its own (the last such line wins), followed by `TASK:` at the start of the next non-blank line, with a non-empty task. Invalid dispatch is retried once. If it is still invalid, the run fails instead of silently treating the task as complete.
 
-The dispatch prompt the Runtime sends to the Supervisor is a minimal task: step number, user goal, current working directory, MASPL workspace, the most recent parsed Judge verdict (only once this run has a compliant one, rendered before `Agent outputs so far:`), prior agent outputs, and the return protocol. Role behaviour lives in the `agentroles.yaml` prompts; the Runtime no longer infers an execution mode from task text and ships no "plan first, approve, then execute" gate. When a human decision is needed, the Supervisor routes it through `nextAgent: "human"`.
+The dispatch prompt the Runtime sends to the Supervisor is a minimal task: step number, user goal, current working directory, OREL workspace, the most recent parsed Judge verdict (only once this run has a compliant one, rendered before `Agent outputs so far:`), prior agent outputs, and the return protocol. Role behaviour lives in the `agentroles.yaml` prompts; the Runtime no longer infers an execution mode from task text and ships no "plan first, approve, then execute" gate. When a human decision is needed, the Supervisor routes it through `nextAgent: "human"`.
 
 Only the Judge verdict is machine-checked:
 
@@ -124,16 +124,16 @@ Only the Judge verdict is machine-checked:
 - Both eval examples dropped the Critic `outputSchema`, and `evalStatus` is now a prose convention word. `examples/simple_chinese_emo` writes metrics, round, adopted version, and next action on one fixed line at the start of `reason` (`metrics: ...; round: <n>/8; adoptedVersion: ...; requiredAction: ...`).
 ## Output
 
-Agents run in the directory where you start `maspl run`. MASPL writes run state and the internal `result.md` inside the MASPL artifact workspace:
+Agents run in the directory where you start `orel run`. OREL writes run state and the internal `result.md` inside the OREL artifact workspace:
 
 ```text
-<workspace>/.maspl/runs/<run-id>/session.md
-<workspace>/.maspl/runs/<run-id>/agent-sessions.json
-<workspace>/.maspl/runs/<run-id>/result.md
-<workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md
+<workspace>/.orel/runs/<run-id>/session.md
+<workspace>/.orel/runs/<run-id>/agent-sessions.json
+<workspace>/.orel/runs/<run-id>/result.md
+<workspace>/.orel/runs/<run-id>/outputs/<index>-<agent-slug>.md
 ```
 
-The model's final conclusion document is also written to the MASPL artifact workspace root:
+The model's final conclusion document is also written to the OREL artifact workspace root:
 
 ```text
 <workspace>/result.md
@@ -161,4 +161,4 @@ The model's final conclusion document is also written to the MASPL artifact work
 
 ## Example
 
-![MASPL multi-agent workflow](./example.png)
+![OREL multi-agent workflow](./example.png)

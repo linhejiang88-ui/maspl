@@ -121,7 +121,7 @@ Agent 执行因权限或沙箱被拒时，adapter 侧错误 MUST 以可识别文
 #### Scenario: Codex 默认沙箱下读 cwd 之外的产出
 
 - **GIVEN** 角色沙箱为 `read-only` 或 `workspace-write`，产出目录位于 cwd 之外
-- **WHEN** Agent 读取 `<workspace>/.maspl/runs/<run-id>/outputs/` 下的文件
+- **WHEN** Agent 读取 `<workspace>/.orel/runs/<run-id>/outputs/` 下的文件
 - **THEN** 读取成功，不需要把沙箱放宽到 `danger-full-access`
 - **AND** `read-only` 下该目录仍不可写，`workspace-write` 下仍只在可写根内可写
 

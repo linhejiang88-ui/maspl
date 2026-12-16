@@ -2,7 +2,7 @@
 
 ## Purpose
 
-定义 MASPL Runtime 四角色调度循环的可观察行为：角色配置如何解析、如何派发、何时向人提问、如何校验 Judge 判定、以及一次运行如何结束。本 delta 补上角色 prompt 的复用与编排契约。
+定义 OREL Runtime 四角色调度循环的可观察行为：角色配置如何解析、如何派发、何时向人提问、如何校验 Judge 判定、以及一次运行如何结束。本 delta 补上角色 prompt 的复用与编排契约。
 
 ## ADDED Requirements
 
@@ -25,7 +25,7 @@ prompt 的物化 MUST 保持字节级可预期：无任何片段时，基座文�
 #### Scenario: preset 直接复用角色库
 
 - **GIVEN** `src/roles/agentroles/agentroles_simple_chinese_emo.yaml` 的四个角色块都只以引用（`role:` 或 `promptFile:` 指向角色库内的变体文件）取得 prompt，其余全是编排参数
-- **WHEN** 以该文件运行 `maspl run`
+- **WHEN** 以该文件运行 `orel run`
 - **THEN** 每个角色的 prompt 等于其引用文件（如 `src/roles/builder/train_bert_builder_prompt.md`）的正文
 - **AND** `backend` / `model` / `tools` / `permissionMode` / `runtime` 按该文件的编排值生效
 

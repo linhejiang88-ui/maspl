@@ -10,7 +10,7 @@ import { runOrchestration } from "../src/orchestration/loop.js";
 type Call = { agent: string; task: string; outputSchema?: unknown };
 
 async function setup(name: string, rolesYaml = defaultRolesYaml) {
-  const workspace = path.join("/private/tmp", `maspl-structured-${name}-${process.pid}`);
+  const workspace = path.join("/private/tmp", `orel-structured-${name}-${process.pid}`);
   await mkdir(workspace, { recursive: true });
   const roles = parseRolesConfig(rolesYaml);
   const log = await createSessionLog({ workspace, goal: "test", runId: `structured-${name}` });

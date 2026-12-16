@@ -1,6 +1,6 @@
-# MASPL: Multi-Agent Self-Play Loop
+# OREL: Orchestration of Recursive Execution Loops
 
-MASPL 是一个本地多 Agent self-play CLI，用来驱动复杂的优化任务，不限于写代码。四个角色由 Runtime 调度，Claude 和 Codex 只是执行 Agent 任务的 backend adapter，不拥有编排逻辑。
+OREL 是一个本地递归执行环 CLI，用来驱动复杂的优化任务，不限于写代码：Runtime 编排「执行 → 质疑 → 裁决」的回路并反复重入，直到验收通过。四个角色由 Runtime 调度，Claude 和 Codex 只是执行 Agent 任务的 backend adapter，不拥有编排逻辑。
 
 | 角色 | 职责 |
 | --- | --- |
@@ -26,13 +26,13 @@ MASPL 是一个本地多 Agent self-play CLI，用来驱动复杂的优化任务
 
 ## 适用场景
 
-MASPL 面向今天仍靠人工串联的优化循环：
+OREL 面向今天仍靠人工串联的优化循环：
 
 1. 写代码：在 Claude Code 里写，在 Codex 里 Critic，反复迭代直到验收。
 2. Prompt 迭代：分析文档、写 Prompt、跑 TestCase、优化 Prompt，重复到达标。
 3. 算法工程：训练点击率模型时搜索超参和特征处理，跑模型、看 AUC/F1，持续搜索。
 
-这些流程里 AI 往往已经参与，但串联、评估和判断仍由人完成。MASPL 把执行、评估、判断交给 Agent，人负责审核、验收、审批和纠错。
+这些流程里 AI 往往已经参与，但串联、评估和判断仍由人完成。OREL 把执行、评估、判断交给 Agent，人负责审核、验收、审批和纠错。
 
 ## 设计原则
 
@@ -63,7 +63,7 @@ node dist/cli.js run \
 
 ## CLI 参考
 
-### `maspl run`
+### `orel run`
 
 | 参数 | 说明 |
 | --- | --- |
@@ -74,11 +74,11 @@ node dist/cli.js run \
 | `--timeout-ms <n>` | 覆盖长时运行提醒间隔（毫秒）：Agent 单次调用每运行满这么久就在日志里提醒一次，不会中断它 |
 | `--auto-pass-human` | 无人值守：人工节点自动按默认项作答，详见 [Human-in-the-Loop](#human-in-the-loop) |
 
-运行记录默认写到 `~/.maspl/project/<task_name>/`。
+运行记录默认写到 `~/.orel/project/<task_name>/`。
 
 ## 配置
 
-MASPL 只有两个配置入口：本地 Codex / Claude Code 环境，以及 `agentroles.yaml`。
+OREL 只有两个配置入口：本地 Codex / Claude Code 环境，以及 `agentroles.yaml`。
 
 角色分工写在 `src/roles/<role>/prompt.md`（通用纪律，改一处对所有引用它的配置生效）；`agentroles.yaml` 及其 preset 只做编排：每个 Agent 用哪份 prompt（`role` / `promptFile`，可用 `promptPrepend(File)` / `promptAppend(File)` 补片段）、backend、权限、工具与运行预算。Judge 的输出协议由 Runtime 内置决策表下发。Runtime 不按任务文本推断执行模式，也没有内置的"先出计划、再批准执行"门禁。
 
@@ -86,7 +86,7 @@ MASPL 只有两个配置入口：本地 Codex / Claude Code 环境，以及 `age
 
 ### Backend
 
-- Codex 通过 [Codex SDK](https://github.com/openai/codex/tree/main/sdk) 接入，Claude 通过本地 Claude Code CLI/SDK 接入。MASPL 复用本地的认证、workspace 和权限，不维护远程 agent runtime。
+- Codex 通过 [Codex SDK](https://github.com/openai/codex/tree/main/sdk) 接入，Claude 通过本地 Claude Code CLI/SDK 接入。OREL 复用本地的认证、workspace 和权限，不维护远程 agent runtime。
 - 默认 roles 让四个角色都跑在 Codex 上。按角色切换写 `backend: claude`。
 
 ### 工具与预算
@@ -111,10 +111,10 @@ Codex backend 按角色配置选择沙箱：
 
 **macOS 和本机环境不需要设置任何环境变量**，直接使用上表的 per-role 沙箱，写文件的角色（如 Builder）用 `workspace-write`。
 
-`MASPL_CODEX_SANDBOX=danger-full-access` 只用于部分 DSW 容器和 K8s 节点。这些环境禁用了 Linux 非特权 user namespace（`bwrap`），`read-only` 和 `workspace-write` 建不起来，所有命令都会以 `bwrap: No permissions to create a new namespace` 失败，Agent 连 `cat` 都执行不了。只有遇到这个错误时才设置：
+`OREL_CODEX_SANDBOX=danger-full-access` 只用于部分 DSW 容器和 K8s 节点。这些环境禁用了 Linux 非特权 user namespace（`bwrap`），`read-only` 和 `workspace-write` 建不起来，所有命令都会以 `bwrap: No permissions to create a new namespace` 失败，Agent 连 `cat` 都执行不了。只有遇到这个错误时才设置：
 
 ```bash
-MASPL_CODEX_SANDBOX=danger-full-access node dist/cli.js run ...
+OREL_CODEX_SANDBOX=danger-full-access node dist/cli.js run ...
 ```
 
 该变量覆盖所有角色的沙箱（包括 `read-only`），per-role 隔离因此降级为只靠 prompt 约束。能建立沙箱的宿主不要设置它。
@@ -174,7 +174,7 @@ Supervisor 也可以不按这个顺序派发，例如跳过 Critic，或在任�
 
 Supervisor 如何选定 handoff 对象、Runtime 如何构建 handoff context，详见 [handoff.md](./handoff.md)。
 
-Runtime 每轮交给 Supervisor 一份最小 task：步数、用户目标、当前工作目录、MASPL workspace、最近一次合规的 Judge 结论（有才出现，位于 `Agent outputs so far:` 之前）、已有 Agent 输出和返回协议。
+Runtime 每轮交给 Supervisor 一份最小 task：步数、用户目标、当前工作目录、OREL workspace、最近一次合规的 Judge 结论（有才出现，位于 `Agent outputs so far:` 之前）、已有 Agent 输出和返回协议。
 
 ## 协议与校验
 
@@ -233,21 +233,21 @@ Judge 是唯一被机器校验输出的子 Agent。只接受单个 JSON 对象�
 
 ## 产出文件
 
-Agent 在启动 `maspl run` 的当前目录运行，只有 Builder 预期修改该目录。Runtime 只写 artifact workspace：
+Agent 在启动 `orel run` 的当前目录运行，只有 Builder 预期修改该目录。Runtime 只写 artifact workspace：
 
 ```text
 <workspace>/result.md                          # 最终结论文档
-<workspace>/.maspl/runs/<run-id>/session.md
-<workspace>/.maspl/runs/<run-id>/agent-sessions.json
-<workspace>/.maspl/runs/<run-id>/run-state.json
-<workspace>/.maspl/runs/<run-id>/run-state.jsonl
-<workspace>/.maspl/runs/<run-id>/result.md     # 内部 result
-<workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md
+<workspace>/.orel/runs/<run-id>/session.md
+<workspace>/.orel/runs/<run-id>/agent-sessions.json
+<workspace>/.orel/runs/<run-id>/run-state.json
+<workspace>/.orel/runs/<run-id>/run-state.jsonl
+<workspace>/.orel/runs/<run-id>/result.md     # 内部 result
+<workspace>/.orel/runs/<run-id>/outputs/<index>-<agent-slug>.md
 ```
 
 - `result.md` 应说明产出了什么、位于工作目录或 artifact workspace 的哪个路径，以及如何使用或验证。
 - `agent-sessions.json` 记录每个 Agent 的 backend session id，不同 Agent 不共用同一个 id。
-- `run-state.json` 和 `run-state.jsonl` 保存快照及事件日志。可以用 `maspl state list -t <task>` 列出运行，以 `maspl state show -t <task> -r <run-id>` 查看状态，或用 `state tail` 看最近的历史条目。
+- `run-state.json` 和 `run-state.jsonl` 保存快照及事件日志。可以用 `orel state list -t <task>` 列出运行，以 `orel state show -t <task> -r <run-id>` 查看状态，或用 `state tail` 看最近的历史条目。
 - `outputs/` 保存每条历史条目的全文：序号与历史序号一致，`agent-slug` 由角色名派生（`Builder Agent` → `builder`），文件头部记录 `kind` 与 `status`，输出不截断。`manifest` 模式的清单行直接指向这些文件。
 
 ### 续跑和交互命令
@@ -256,7 +256,7 @@ Agent 在启动 `maspl run` 的当前目录运行，只有 Builder 预期修改�
 
 交互停等时可用 `status`、`steps`、`tail`、`budget` 查询。错误停等可用 `continue` 或 `retry [n]`，此时 `extend <n>` 只调整预算。预算耗尽时须用 `extend <n>` 继续。等待人工答复时用 `answer <text>`；错误或预算停等时用 `steer <text>` 提供纠偏。用 `stop` 收尾交付，或用 `quit` 留待下次续跑。Ctrl-C 会请求中止当前调用，宽限期届满后重发会提示旧调用可能仍在后台修改工作目录。
 
-macOS 可用 `caffeinate -s maspl run ...` 保持运行，也可用 launchd 的 `KeepAlive` 配合同一 task-name 和 `--on-existing-run resume` 重启。断路器达到阈值时会拒绝续跑，`--force` 仅放行一次，失败计数随运行保留。
+macOS 可用 `caffeinate -s orel run ...` 保持运行，也可用 launchd 的 `KeepAlive` 配合同一 task-name 和 `--on-existing-run resume` 重启。断路器达到阈值时会拒绝续跑，`--force` 仅放行一次，失败计数随运行保留。
 
 ## 示例
 

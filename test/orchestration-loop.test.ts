@@ -14,7 +14,7 @@ type Call = { agent: string; task: string };
 
 describe("runOrchestration", () => {
   it("uses per-agent backends from roles config", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-agent-backends-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-agent-backends-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(
       defaultRolesYaml.replace("critic:\n  backend: codex", "critic:\n  backend: claude")
@@ -58,7 +58,7 @@ describe("runOrchestration", () => {
   });
 
   it("passes the current working directory to agents and includes it in prompts", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-working-dir-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-working-dir-${process.pid}`);
     const workingDirectory = path.join(workspace, "project");
     await mkdir(workingDirectory, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
@@ -71,12 +71,12 @@ describe("runOrchestration", () => {
         calls.push({ agent: params.agent, task: params.task });
         if (params.agent === "supervisor" && calls.length === 1) {
           expect(params.task).toContain(`Current working directory:\n${workingDirectory}`);
-          expect(params.task).toContain(`MASPL workspace:\n${workspace}`);
+          expect(params.task).toContain(`OREL workspace:\n${workspace}`);
           return "NEXT_AGENT: builder\nTASK:\nImplement the goal.";
         }
         if (params.agent === "builder") {
           expect(params.task).toContain(`Current working directory:\n${workingDirectory}`);
-          expect(params.task).toContain(`MASPL workspace:\n${workspace}`);
+          expect(params.task).toContain(`OREL workspace:\n${workspace}`);
           return "Builder done";
         }
         return "NEXT_AGENT: done\nTASK:\nAll done.";
@@ -98,7 +98,7 @@ describe("runOrchestration", () => {
   });
 
   it("lets Supervisor choose each next agent and task", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-test" });
@@ -154,7 +154,7 @@ describe("runOrchestration", () => {
   });
 
   it("retries invalid Supervisor dispatch instead of treating it as done", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-invalid-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-invalid-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-invalid-test" });
@@ -189,7 +189,7 @@ describe("runOrchestration", () => {
   });
 
   it("feeds exhausted dispatch protocol errors back into headless orchestration", async () => {
-    const workspace = await mkdtemp(path.join(os.tmpdir(), "maspl-invalid-dispatch-"));
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "orel-invalid-dispatch-"));
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test" });
     const tasks: string[] = [];
@@ -209,7 +209,7 @@ describe("runOrchestration", () => {
   });
 
   it("dispatches Builder directly without a planning gate", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-direct-dispatch-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-direct-dispatch-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-direct-dispatch-test" });
@@ -250,7 +250,7 @@ describe("runOrchestration", () => {
   });
 
   it("treats legacy PLAN_ONLY task text as an ordinary task", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-plan-text-inert-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-plan-text-inert-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-plan-text-inert-test" });
@@ -291,7 +291,7 @@ describe("runOrchestration", () => {
   });
 
   it("finishes after Judge returns SATISFIED without an execution approval question", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-no-approval-gate-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-no-approval-gate-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-no-approval-gate-test" });
@@ -339,7 +339,7 @@ describe("runOrchestration", () => {
   });
 
   it("still finalizes after a permission-blocked agent output", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-permission-finalize-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-permission-finalize-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-permission-finalize-test" });
@@ -374,7 +374,7 @@ describe("runOrchestration", () => {
   });
 
   it("returns control to the Supervisor when an agent hits its turn budget", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-max-turns-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-max-turns-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-max-turns-test" });
@@ -415,7 +415,7 @@ describe("runOrchestration", () => {
   });
 
   it("still ends the run on an unrecoverable backend error", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-fatal-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-fatal-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-fatal-test" });
@@ -437,7 +437,7 @@ describe("runOrchestration", () => {
 
   // 交互模式必须给 fatal 一个缓冲带：停在命令行等待人判断，而不是直接结束整轮运行。
   it("keeps an interactive run parked on an unrecoverable backend error", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-fatal-park-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-fatal-park-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-fatal-park-test" });
@@ -465,7 +465,7 @@ describe("runOrchestration", () => {
   });
 
   it("forwards the Supervisor human question to askHuman unchanged", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-human-forward-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-human-forward-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-human-forward-test" });
@@ -508,7 +508,7 @@ describe("runOrchestration", () => {
   });
 
   it("reports Judge SATISFIED without a Reason back to Supervisor", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-judge-no-reason-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-judge-no-reason-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-judge-no-reason-test" });
@@ -558,7 +558,7 @@ describe("runOrchestration", () => {
     ];
 
     for (const testCase of cases) {
-      const workspace = path.join("/private/tmp", `maspl-loop-judge-incomplete-${testCase.name}-${process.pid}`);
+      const workspace = path.join("/private/tmp", `orel-loop-judge-incomplete-${testCase.name}-${process.pid}`);
       await mkdir(workspace, { recursive: true });
       const roles = parseRolesConfig(defaultRolesYaml);
       const log = await createSessionLog({
@@ -596,7 +596,7 @@ describe("runOrchestration", () => {
   });
 
   it("passes complete NEED_HUMAN Judge output through Supervisor to askHuman", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-judge-need-human-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-judge-need-human-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-judge-need-human-test" });
@@ -652,7 +652,7 @@ describe("runOrchestration", () => {
   });
 
   it("auto-passes a human dispatch so NEED_HUMAN does not interrupt the run", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-auto-pass-human-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-auto-pass-human-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-auto-pass-human-test" });
@@ -689,7 +689,7 @@ describe("runOrchestration", () => {
   });
 
   it("keeps the interactive human wording when auto-pass is off", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-human-interactive-wording-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-human-interactive-wording-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({
@@ -721,7 +721,7 @@ describe("runOrchestration", () => {
   });
 
   it("blocks a Critic dispatch that has no Builder output to review", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-critic-without-builder-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-critic-without-builder-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(
       defaultRolesYaml.replace("requireUpstreamOutput: false", "requireUpstreamOutput: true")
@@ -778,7 +778,7 @@ describe("runOrchestration", () => {
   });
 
   it("dispatches Critic before Builder when requireUpstreamOutput is off", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-critic-upstream-off-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-critic-upstream-off-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-critic-upstream-off-test" });
@@ -812,7 +812,7 @@ describe("runOrchestration", () => {
   });
 
   it("hands clarification blocks back to Supervisor for human choice", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-clarification-block-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-clarification-block-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-clarification-block-test" });
@@ -870,7 +870,7 @@ Default if blank: cli`;
   });
 
   it("hands permission blocked agent failures back to Supervisor for human confirmation", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-permission-block-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-permission-block-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-permission-block-test" });
@@ -918,7 +918,7 @@ Default if blank: cli`;
   });
 
   it("builds a minimal dispatch prompt", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-minimal-dispatch-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-minimal-dispatch-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-minimal-dispatch-test" });
@@ -944,7 +944,7 @@ Default if blank: cli`;
     const dispatchTask = calls[0]?.task ?? "";
     expect(dispatchTask).toContain("Dispatch step 1.");
     expect(dispatchTask).toContain("Goal:\ntest");
-    expect(dispatchTask).toContain(`MASPL workspace:\n${workspace}`);
+    expect(dispatchTask).toContain(`OREL workspace:\n${workspace}`);
     expect(dispatchTask).toContain("Agent outputs so far:\n(none)");
     expect(dispatchTask).toContain("Runtime dispatch protocol");
     expect(dispatchTask).toContain('"nextAgent"');
@@ -958,7 +958,7 @@ Default if blank: cli`;
   });
 
   it("keeps the dispatch retry prompt minimal", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-retry-prompt-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-retry-prompt-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-retry-prompt-test" });
@@ -984,12 +984,12 @@ Default if blank: cli`;
 
     const retryTask = calls[1]?.task ?? "";
     expect(retryTask).toContain("Previous output:\nplain prose without a protocol");
-    expect(retryTask).not.toContain("MASPL workspace:");
+    expect(retryTask).not.toContain("OREL workspace:");
     expect(retryTask).not.toContain("Agent outputs so far:");
   });
 
   it("injects the Judge protocol only into Judge tasks", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-role-protocols-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-role-protocols-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-role-protocols-test" });
@@ -1035,7 +1035,7 @@ Default if blank: cli`;
   });
 
   it("renders missing agent output as a placeholder in the history", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-history-placeholder-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-history-placeholder-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-history-placeholder-test" });
@@ -1067,7 +1067,7 @@ Default if blank: cli`;
   });
 
   it("writes the result artifact when Supervisor finishes", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-result-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-result-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-result-test" });
@@ -1096,7 +1096,7 @@ Default if blank: cli`;
   });
 
   it("sends the same run envelope from every Runtime call site", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-envelope-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-envelope-${process.pid}`);
     const workingDirectory = path.join(workspace, "project");
     await mkdir(workingDirectory, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
@@ -1159,7 +1159,7 @@ Default if blank: cli`;
     expect(forcedFinal.task).toContain("The dispatch budget is exhausted.");
   });
   it("forces a final summary when the dispatch budget is exhausted", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-forced-final-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-forced-final-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-forced-final-test" });
@@ -1209,7 +1209,7 @@ Default if blank: cli`;
     askHuman?: (question: string) => Promise<string>;
     autoPassHuman?: boolean;
   }) {
-    const workspace = path.join("/private/tmp", `maspl-loop-${options.name}-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-${options.name}-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: `loop-${options.name}` });
@@ -1324,7 +1324,7 @@ Default if blank: cli`;
   });
 
   it("auto-passes the Judge protocol escalation without recording a verdict", async () => {
-    const workspace = path.join("/private/tmp", `maspl-loop-judge-auto-pass-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-loop-judge-auto-pass-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const roles = parseRolesConfig(defaultRolesYaml);
     const log = await createSessionLog({ workspace, goal: "test", runId: "loop-judge-auto-pass" });

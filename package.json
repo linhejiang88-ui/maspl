@@ -1,10 +1,10 @@
 {
-  "name": "maspl",
+  "name": "orel",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "bin": {
-    "maspl": "./dist/cli.js"
+    "orel": "./dist/cli.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && mkdir -p dist/roles && cp -R src/roles/. dist/roles/",

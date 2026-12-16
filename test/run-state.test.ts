@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 async function fixture(runAgent: (params: AgentRunParams) => Promise<string | undefined>) {
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "maspl-state-"));
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "orel-state-"));
   workspaces.push(workspace);
   const log = await createSessionLog({ workspace, goal: "test" });
   const roles = parseRolesConfig(defaultRolesYaml);

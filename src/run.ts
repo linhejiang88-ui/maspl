@@ -13,7 +13,7 @@ import { describeState, readCommand, terminalQuestion } from "./tools/interactiv
 import type { RunOptions, RunResult } from "./types.js";
 
 function runsDir(workspace: string): string {
-  return path.join(workspace, ".maspl", "runs");
+  return path.join(workspace, ".orel", "runs");
 }
 
 export async function listRuns(workspace: string) {
@@ -55,7 +55,7 @@ async function selectRun(workspace: string, options: RunOptions, interactive: bo
   throw new Error("Specify --on-existing-run fresh or --on-existing-run resume with --run-id when multiple runs exist.");
 }
 
-export async function runMaspl(options: RunOptions): Promise<RunResult> {
+export async function runOrel(options: RunOptions): Promise<RunResult> {
   const { taskName, workspace } = resolveProjectWorkspace(options);
   const { roles, sources, rolesHash } = await loadRolesConfig(options.rolesPath);
   const interactive = Boolean(process.stdin.isTTY && !options.autoPassHuman);
@@ -160,7 +160,7 @@ function askWithSignal(ask: (question: string) => Promise<string>, signal: Abort
   };
 }
 
-/** 导出供测试断言恢复身份校验；运行路径仍只在 runMaspl 内调用。 */
+/** 导出供测试断言恢复身份校验；运行路径仍只在 runOrel 内调用。 */
 export function validateResume(state: RunState, options: RunOptions, rolesHash: string): void {
   const differences = [];
   if (state.rolesHash !== rolesHash) differences.push("roles fingerprint");
@@ -175,7 +175,7 @@ export function resolveProjectWorkspace(options: Pick<RunOptions, "taskName">): 
   workspace: string;
 } {
   const taskName = normalizeTaskName(options.taskName);
-  const workspaceRoot = resolvePath("~/.maspl/project");
+  const workspaceRoot = resolvePath("~/.orel/project");
   return {
     taskName,
     workspaceRoot,

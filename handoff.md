@@ -90,7 +90,7 @@ type AgentOutput = {
 };
 ```
 
-它是整个运行唯一的跨 Agent 状态，按时间追加，只增不删。所有写入都经过 `recordOutput` 这一个出口：它分配序号、把全文落盘到 `<workspace>/.maspl/runs/<run-id>/outputs/<index>-<agent-slug>.md`，再写进 `outputs[]`。调用点只传 `kind` / `status`，不允许自己拼条目。
+它是整个运行唯一的跨 Agent 状态，按时间追加，只增不删。所有写入都经过 `recordOutput` 这一个出口：它分配序号、把全文落盘到 `<workspace>/.orel/runs/<run-id>/outputs/<index>-<agent-slug>.md`，再写进 `outputs[]`。调用点只传 `kind` / `status`，不允许自己拼条目。
 
 落盘是尽力而为，不是运行的硬依赖。写入失败时 `recordOutput` 捕获异常、把 `outputPath` 留空、照常 push 条目，并在会话日志里写一条 `Agent Output Write Failed` 告警；告警本身失败也不再抛出。这样磁盘故障不会终止编排，也不会让账本断号。manifest 渲染对 `outputPath` 为空的条目退回全文展开——索引行的意义是让 Agent 按路径读原文，路径不存在时给索引等于让它读一个不存在的文件。
 
@@ -134,7 +134,7 @@ Output:
 | 1 | `Dispatch step N.` | 当前步数 |
 | 2 | `Goal:` | 用户目标 |
 | 3 | `Current working directory:` | `workingDirectory`，缺省为 workspace |
-| 4 | `MASPL workspace:` | artifact workspace 路径 |
+| 4 | `OREL workspace:` | artifact workspace 路径 |
 | 5 | `Latest Judge decision:` | 仅在本次运行已有合规裁决时出现 |
 | 6 | `Agent outputs so far:` | `formatAgentOutputs(outputs, contextOptions)`，按 `contextMode` 渲染 |
 | 7 | 派发要求 | "Decide the next agent and the exact task it should run."，并按 `autoPassHuman` 切换对人工问题的写法要求 |
@@ -160,7 +160,7 @@ Goal:
 Current working directory:
 <cwd>
 
-MASPL workspace:
+OREL workspace:
 <workspace>
 
 Task from Supervisor:

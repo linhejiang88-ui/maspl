@@ -13,7 +13,7 @@ import { createSessionLog } from "../src/logging/session-log.js";
 
 describe("backend agent sessions", () => {
   it("reuses one Codex thread per agent during a backend instance", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-session-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-session-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const startedThreads: Array<{ id: string; options?: Record<string, unknown> }> = [];
@@ -67,7 +67,7 @@ describe("backend agent sessions", () => {
   });
 
   it("generates and serializes a Codex agent session when the SDK has no thread id", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-generated-session-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-generated-session-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const sdk: CodexSdkModule = {
@@ -101,12 +101,12 @@ describe("backend agent sessions", () => {
     await backend.runAgent({ ...params, agent: "builder", task: "second builder task" });
 
     const agentSessions = JSON.parse(await readFile(params.log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.builder.sessionId).toContain("maspl-");
+    expect(agentSessions.agents.builder.sessionId).toContain("orel-");
     expect(agentSessions.agents.builder.source).toBe("generated");
   });
 
   it("rejects a Codex thread id shared by different agents", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-shared-session-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-shared-session-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const sdk: CodexSdkModule = {
@@ -143,7 +143,7 @@ describe("backend agent sessions", () => {
   });
 
   it("stops Codex when an agent exceeds its turn budget", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-turn-budget-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-turn-budget-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const sdk: CodexSdkModule = {
@@ -179,7 +179,7 @@ describe("backend agent sessions", () => {
   });
 
   it("runs Codex Builder tasks in workspace-write for any task text", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-builder-sandbox-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-builder-sandbox-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let options: Record<string, unknown> | undefined;
@@ -202,7 +202,7 @@ describe("backend agent sessions", () => {
   });
 
   it("honors the role sandboxMode when starting a Codex thread", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-role-sandbox-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-role-sandbox-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let options: Record<string, unknown> | undefined;
@@ -227,8 +227,8 @@ describe("backend agent sessions", () => {
     expect(options?.networkAccessEnabled).toBe(true);
   });
 
-  it("applies MASPL_CODEX_SANDBOX to every Codex agent and logs the override", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-sandbox-env-${process.pid}`);
+  it("applies OREL_CODEX_SANDBOX to every Codex agent and logs the override", async () => {
+    const workspace = path.join("/private/tmp", `orel-codex-sandbox-env-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const started: Array<Record<string, unknown>> = [];
@@ -245,13 +245,13 @@ describe("backend agent sessions", () => {
 
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
-    process.env.MASPL_CODEX_SANDBOX = "danger-full-access";
+    process.env.OREL_CODEX_SANDBOX = "danger-full-access";
 
     try {
       await backend.runAgent({ ...params, agent: "supervisor", task: "dispatch" });
       await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
     } finally {
-      delete process.env.MASPL_CODEX_SANDBOX;
+      delete process.env.OREL_CODEX_SANDBOX;
     }
 
     expect(started.map((option) => option.sandboxMode)).toEqual([
@@ -263,8 +263,35 @@ describe("backend agent sessions", () => {
     expect(session).toContain('"sandboxModeOverride": "danger-full-access"');
   });
 
-  it("rejects an invalid MASPL_CODEX_SANDBOX value", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-sandbox-bad-env-${process.pid}`);
+  it("still honours the deprecated MASPL_CODEX_SANDBOX name", async () => {
+    const workspace = path.join("/private/tmp", `orel-codex-legacy-env-${process.pid}`);
+    await mkdir(workspace, { recursive: true });
+
+    const started: Array<Record<string, unknown>> = [];
+    const sdk: CodexSdkModule = {
+      Codex: class {
+        startThread(threadOptions?: Record<string, unknown>) {
+          started.push(threadOptions ?? {});
+          return codexThread("legacy-env-thread", "ok");
+        }
+      }
+    };
+
+    const backend = createCodexBackend(sdk);
+    const params = await createParams(workspace);
+    process.env.MASPL_CODEX_SANDBOX = "danger-full-access";
+
+    try {
+      await backend.runAgent({ ...params, agent: "builder", task: "builder task" });
+    } finally {
+      delete process.env.MASPL_CODEX_SANDBOX;
+    }
+
+    expect(started.map((option) => option.sandboxMode)).toEqual(["danger-full-access"]);
+  });
+
+  it("rejects an invalid OREL_CODEX_SANDBOX value", async () => {
+    const workspace = path.join("/private/tmp", `orel-codex-sandbox-bad-env-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const sdk: CodexSdkModule = {
@@ -277,19 +304,19 @@ describe("backend agent sessions", () => {
 
     const backend = createCodexBackend(sdk);
     const params = await createParams(workspace);
-    process.env.MASPL_CODEX_SANDBOX = "no-sandbox";
+    process.env.OREL_CODEX_SANDBOX = "no-sandbox";
 
     try {
       await expect(backend.runAgent({ ...params, agent: "builder", task: "builder task" })).rejects.toThrow(
-        /MASPL_CODEX_SANDBOX must be one of/
+        /OREL_CODEX_SANDBOX must be one of/
       );
     } finally {
-      delete process.env.MASPL_CODEX_SANDBOX;
+      delete process.env.OREL_CODEX_SANDBOX;
     }
   });
 
   it("only logs a reminder when a Codex call runs past timeoutMs", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-long-run-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-long-run-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let aborted = false;
@@ -325,7 +352,7 @@ describe("backend agent sessions", () => {
   });
 
   it("turns a Codex turn-budget overrun into an AgentInterruptedError", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-max-turns-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-max-turns-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const sdk: CodexSdkModule = {
@@ -350,7 +377,7 @@ describe("backend agent sessions", () => {
   });
 
   it("runs Codex agents from the provided working directory", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-working-dir-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-working-dir-${process.pid}`);
     const workingDirectory = path.join(workspace, "project");
     await mkdir(workingDirectory, { recursive: true });
 
@@ -391,11 +418,11 @@ describe("backend agent sessions", () => {
     // The Runtime task already carries Goal and both paths; the adapter only prepends the role prompt.
     expect(prompt).toBe(`${params.roles.builder.prompt}\n\nbuilder task`);
     expect(prompt).not.toContain("Goal:");
-    expect(prompt).not.toContain("MASPL workspace:");
+    expect(prompt).not.toContain("OREL workspace:");
   });
 
   it("does not treat prior PLAN_ONLY context as Codex plan-only mode", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-current-task-mode-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-current-task-mode-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let options: Record<string, unknown> | undefined;
@@ -438,7 +465,7 @@ describe("backend agent sessions", () => {
   });
 
   it("rebuilds the Codex Builder thread when the role permissionMode changes the sandbox", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-permission-transition-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-permission-transition-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const startedOptions: Array<{ sandboxMode: unknown; networkAccessEnabled: unknown }> = [];
@@ -480,7 +507,7 @@ describe("backend agent sessions", () => {
   });
 
   it("resumes one Claude session per agent during a backend instance", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-session-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-session-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const resumes: unknown[] = [];
@@ -515,7 +542,7 @@ describe("backend agent sessions", () => {
   });
 
   it("uses runtime.allowedTools as a hard allowlist for Claude role tools", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-allowlist-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-allowlist-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let allowedTools: unknown;
@@ -541,7 +568,7 @@ describe("backend agent sessions", () => {
   });
 
   it("runs Claude Builder tasks with the role permissionMode and full role tools", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-builder-permission-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-builder-permission-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let permissionMode: unknown;
@@ -569,7 +596,7 @@ describe("backend agent sessions", () => {
   });
 
   it("applies the Claude permissionMode declared on the role", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-role-permission-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-role-permission-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let permissionMode: unknown;
@@ -595,7 +622,7 @@ describe("backend agent sessions", () => {
   });
 
   it("runs Claude agents from the provided working directory", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-working-dir-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-working-dir-${process.pid}`);
     const workingDirectory = path.join(workspace, "project");
     await mkdir(workingDirectory, { recursive: true });
 
@@ -628,7 +655,7 @@ describe("backend agent sessions", () => {
   });
 
   it("does not treat prior PLAN_ONLY context as Claude plan-only mode", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-current-task-mode-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-current-task-mode-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     let permissionMode: unknown;
@@ -660,7 +687,7 @@ describe("backend agent sessions", () => {
   });
 
   it("generates and serializes a Claude agent session when the SDK returns no session id", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-generated-session-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-generated-session-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const sdk: ClaudeSdkModule = {
@@ -680,12 +707,12 @@ describe("backend agent sessions", () => {
     await backend.runAgent({ ...params, agent: "builder", task: "second builder task" });
 
     const agentSessions = JSON.parse(await readFile(params.log.agentSessionsPath, "utf8"));
-    expect(agentSessions.agents.builder.sessionId).toContain("maspl-");
+    expect(agentSessions.agents.builder.sessionId).toContain("orel-");
     expect(agentSessions.agents.builder.source).toBe("generated");
   });
 
   it("rejects a Claude session id shared by different agents", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-shared-session-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-shared-session-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const sdk: ClaudeSdkModule = {
@@ -709,7 +736,7 @@ describe("backend agent sessions", () => {
   });
 
   it("does not duplicate successful Claude result output after assistant text", async () => {
-    const workspace = path.join("/private/tmp", `maspl-claude-result-log-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-claude-result-log-${process.pid}`);
     await mkdir(workspace, { recursive: true });
 
     const finalText = "PROBLEM_FRAMING: critic result";
@@ -793,7 +820,7 @@ function codexThread(id: string, text: string) {
 
 describe("codex structured output", () => {
   it("passes a strict-mode outputSchema to the Codex turn options", async () => {
-    const workspace = path.join("/private/tmp", `maspl-codex-output-schema-${process.pid}`);
+    const workspace = path.join("/private/tmp", `orel-codex-output-schema-${process.pid}`);
     await mkdir(workspace, { recursive: true });
     const turnOptions: Array<Record<string, unknown> | undefined> = [];
     const sdk: CodexSdkModule = {

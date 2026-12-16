@@ -8,7 +8,11 @@ import type { CodexSandboxMode } from "../types.js";
 import { toCodexOutputSchema } from "./output-schema.js";
 import { loadCodexSdk, type CodexSdkModule } from "./sdk-loader.js";
 
-const codexSandboxEnvVar = "MASPL_CODEX_SANDBOX";
+const codexSandboxEnvVar = "OREL_CODEX_SANDBOX";
+/** Honouring the pre-rename name so hosts configured before it (DSW containers, K8s
+ *  nodes that disable bwrap) keep working. Deprecated; warns once per process. */
+const legacyCodexSandboxEnvVar = "MASPL_CODEX_SANDBOX";
+let legacySandboxWarned = false;
 
 type CodexAgentRunParams = AgentRunParams & {
   sdk?: CodexSdkModule;
@@ -346,7 +350,7 @@ function sandboxForAgent(params: Pick<CodexAgentRunParams, "agent" | "roles">): 
  *
  * `read-only` 与 `workspace-write` 都只收窄**写**：前者 entries 为 `[Root: Read]`，后者为
  * `Root: Read` + 若干可写根，两种模式的 `has_full_disk_read_access` 都是 true。所以 manifest
- * 清单里 `<workspace>/.maspl/runs/<run-id>/outputs/` 这类 cwd 之外的路径可以直接读。
+ * 清单里 `<workspace>/.orel/runs/<run-id>/outputs/` 这类 cwd 之外的路径可以直接读。
  * 依据：`codex-rs/protocol/src/permissions.rs` 的 `read_only()` / `workspace_write_template()`。
  *
  * 唯一的例外是 `unreadable_roots` / `unreadable_globs`，但 Runtime 不会配置它们，`codex doctor`
@@ -366,11 +370,24 @@ function sandboxModeForPermissionMode(permissionMode: string): CodexSandboxMode 
 
 // Hosts without unprivileged user namespaces (containers, some CI images) cannot
 // create the Codex bwrap sandbox at all, so even a read-only role fails to run
-// `cat`. MASPL_CODEX_SANDBOX lets the operator pick a sandbox the host supports;
+// `cat`. OREL_CODEX_SANDBOX lets the operator pick a sandbox the host supports;
 // it applies to every agent, so per-role sandbox isolation is reduced to the
 // prompts and the runtime tool allowlist.
+function readSandboxEnv(): string | undefined {
+  const current = process.env[codexSandboxEnvVar]?.trim();
+  if (current) {
+    return current;
+  }
+  const legacy = process.env[legacyCodexSandboxEnvVar]?.trim();
+  if (legacy && !legacySandboxWarned) {
+    legacySandboxWarned = true;
+    console.warn(`${legacyCodexSandboxEnvVar} is deprecated; set ${codexSandboxEnvVar} instead.`);
+  }
+  return legacy;
+}
+
 function sandboxModeFromEnv(): CodexSandboxMode | undefined {
-  const raw = process.env[codexSandboxEnvVar]?.trim();
+  const raw = readSandboxEnv();
   if (!raw) {
     return undefined;
   }

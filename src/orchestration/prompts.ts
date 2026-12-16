@@ -38,7 +38,7 @@ export function buildDispatchTask(
     "Current working directory:",
     effectiveWorkingDirectory(params),
     "",
-    "MASPL workspace:",
+    "OREL workspace:",
     params.workspace
   ];
 
@@ -103,7 +103,7 @@ ${params.goal}
 Current working directory:
 ${effectiveWorkingDirectory(params)}
 
-MASPL workspace:
+OREL workspace:
 ${params.workspace}
 
 Task from Supervisor:

@@ -50,7 +50,7 @@ roles 配置指纹 MUST 覆盖该次运行实际使用的全部配置来源：ro
 
 #### Scenario: 从别的目录恢复
 
-- **GIVEN** 原运行的工作目录是 `/private/tmp/maspl-smoke`，当前 cwd 是仓库根
+- **GIVEN** 原运行的工作目录是 `/private/tmp/orel-smoke`，当前 cwd 是仓库根
 - **WHEN** 恢复该 run
 - **THEN** 后续 Agent 仍在原工作目录执行
 

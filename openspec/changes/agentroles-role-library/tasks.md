@@ -33,8 +33,8 @@
 
 ## 5. 构建资源
 
-- [x] 5.1 新增 `scripts/copy-roles-assets.mjs`：递归复制 `src/roles/**` 的 `.md` 与 `.yaml` 到 `dist/roles/`，保持目录结构，跳过其它扩展名，源目录缺失时报错退出非零；验证：删 `dist/roles` 后跑 `node scripts/copy-roles-assets.mjs`，`dist/roles/judge/prompt.md` 与源文件逐字相等
-- [x] 5.2 `package.json`：`build` 改为 `tsc -p tsconfig.json && node scripts/copy-roles-assets.mjs`；验证：`rm -rf dist && npm run build && node dist/cli.js run -t roles-smoke -g "print pwd" -r agentroles.yaml --auto-pass-human` 的 roles 解析阶段不报缺文件（backend 不可用时的报错 MUST NOT 是"角色文件不存在"）
+- [x] 5.1 把 `src/roles/**` 的 `.md` 与 `.yaml` 复制进 `dist/roles/`，保持目录结构、跳过其它扩展名；实现已从独立脚本 `scripts/copy-roles-assets.mjs` 收敛为 build 内联 `cp -R src/roles/. dist/roles/`（`src/roles` 下只有 `.md`/`.yaml`，行为等价）；验证：删 `dist/roles` 后跑 `npm run build`，`dist/roles/judge/prompt.md` 与源文件逐字相等
+- [x] 5.2 `package.json`：`build` 改为 `tsc -p tsconfig.json && mkdir -p dist/roles && cp -R src/roles/. dist/roles/`；验证：`rm -rf dist && npm run build && node dist/cli.js run -t roles-smoke -g "print pwd" -r agentroles.yaml --auto-pass-human` 的 roles 解析阶段不报缺文件（backend 不可用时的报错 MUST NOT 是"角色文件不存在"）
 
 ## 6. 零变化锚点与回归
 

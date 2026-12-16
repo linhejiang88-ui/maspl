@@ -7,12 +7,12 @@
 
 ### Requirement: 最小调度提示
 
-Runtime 发给 Supervisor 的调度提示 MUST 只包含步数、用户目标、当前工作目录、MASPL workspace、最近一次已解析的 Judge 结论（仅当本次运行已产生合规裁决）、已有 Agent 输出（按 `contextMode` 渲染）与返回协议。
+Runtime 发给 Supervisor 的调度提示 MUST 只包含步数、用户目标、当前工作目录、OREL workspace、最近一次已解析的 Judge 结论（仅当本次运行已产生合规裁决）、已有 Agent 输出（按 `contextMode` 渲染）与返回协议。
 
 #### Scenario: 第一步调度提示
 
 - **WHEN** Runtime 组装 step 1 的调度提示
-- **THEN** 文本包含 `Goal:`、`Current working directory:`、`MASPL workspace:`、`Agent outputs so far:`
+- **THEN** 文本包含 `Goal:`、`Current working directory:`、`OREL workspace:`、`Agent outputs so far:`
 - **AND** 文本包含 `nextAgent` 的取值 builder / critic / judge / human / done
 
 #### Scenario: 不再内嵌规划指引

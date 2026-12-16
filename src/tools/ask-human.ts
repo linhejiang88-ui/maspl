@@ -14,7 +14,7 @@ type HumanQuestionBlock = {
   defaultAnswer?: string;
 };
 
-const customAnswerValue = "__MASPL_CUSTOM_ANSWER__";
+const customAnswerValue = "__OREL_CUSTOM_ANSWER__";
 const autoPassMarker = "AUTO-PASS";
 const autoPassNote =
   "Runtime auto-passed this question without asking a human. Continue with this assumption and do not ask the same question again.";

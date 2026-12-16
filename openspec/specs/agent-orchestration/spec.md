@@ -1,7 +1,7 @@
 # agent-orchestration Specification
 
 ## Purpose
-定义 MASPL Runtime 四角色调度循环的可观察行为：如何解析 Orchestrator 的调度、何时向人提问、如何校验 Judge 判定、以及一次运行如何结束。
+定义 OREL Runtime 四角色调度循环的可观察行为：如何解析 Orchestrator 的调度、何时向人提问、如何校验 Judge 判定、以及一次运行如何结束。
 
 ## Requirements
 
@@ -93,7 +93,7 @@ Runtime MUST 只在 Supervisor 派发 `human`（`nextAgent: "human"`）或 Judge
 #### Scenario: 命令行覆盖配置
 
 - **GIVEN** `agentroles.yaml` 中 `runtime.autoPassHuman: false`
-- **WHEN** 运行 `maspl run --auto-pass-human`
+- **WHEN** 运行 `orel run --auto-pass-human`
 - **THEN** 本次运行自动通过人工问题
 - **AND** Runtime 事件记录 `autoPassHuman: true`
 

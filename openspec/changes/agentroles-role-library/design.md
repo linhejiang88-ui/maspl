@@ -104,7 +104,7 @@ runtime:
 - `tsx src/cli.ts`（开发态）：`src/config/roles.ts` → `src/roles/`。
 - `node dist/cli.js`（构建后）：`dist/config/roles.js` → `dist/roles/`。
 
-一条规则覆盖两种运行形态，不需要"先试 src 再试 dist"的存在性探测，也不需要把角色目录做成环境变量或 CLI 参数。相对模块解析而不是相对 `process.cwd()`：`maspl run` 的 cwd 是用户的工程目录，与包安装位置无关。
+一条规则覆盖两种运行形态，不需要"先试 src 再试 dist"的存在性探测，也不需要把角色目录做成环境变量或 CLI 参数。相对模块解析而不是相对 `process.cwd()`：`orel run` 的 cwd 是用户的工程目录，与包安装位置无关。
 
 显式 `rolesDir` 用于两类场景：工程自带角色库（`rolesDir: ./roles`）、以及根 `agentroles.yaml` 想指向别处。**根 `agentroles.yaml` 不写 `rolesDir`**——它靠缺省值命中 `src/roles/`，这样 `examples/` 之外的人复制一份 preset 到任意目录时，只要显式写 `rolesDir` 指向原包的 `src/roles`，或者干脆继续内联 prompt。
 
@@ -158,7 +158,7 @@ preset 里不出现 prompt 正文，也不出现 `promptAppend*`：四个角色�
 
 `package.json` 的 `build` 是 `tsc -p tsconfig.json`（`package.json:8`），tsc 不产出 `.md`/`.yaml`。缺这一步的后果不是报错而是**默认配置在构建后失效**：`dist/roles/` 不存在 → 根 `agentroles.yaml` 的 `role: builder` 找不到文件 → 每个 `node dist/cli.js run` 都起不来。
 
-方案：新增 `scripts/copy-roles-assets.mjs`（递归复制 `src/roles/**` 下的 `.md` 与 `.yaml`，保持目录结构，不复制 `.ts`），`build` 改为 `tsc -p tsconfig.json && node scripts/copy-roles-assets.mjs`。
+方案：`build` 内联 `mkdir -p dist/roles && cp -R src/roles/. dist/roles/`，复制 `src/roles/**` 下的 `.md` 与 `.yaml` 并保持目录结构（`src/roles` 内没有 `.ts`，因此不需要按扩展名过滤）。曾用独立脚本 `scripts/copy-roles-assets.mjs` 实现同一件事，后因该脚本只被 `build` 调用而移除。
 
 不选的两个方向：把 prompt 写成 `.ts` 模板字符串导出（prompt 变成要过编译的源码，diff 里全是反引号与转义，`README.md` 也不能顺手放）；或把 `.md` 内联进 preset（回到复制）。
 

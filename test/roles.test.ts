@@ -42,7 +42,7 @@ describe("parseRolesConfig", () => {
     expect(config.critic.backend).toBe("codex");
     expect(config.judge.backend).toBe("codex");
     expect(config.runtime.allowedTools).toContain("Read");
-    expect(config.runtime.allowedTools).not.toContain("mcp__maspl__ask_human");
+    expect(config.runtime.allowedTools).not.toContain("mcp__orel__ask_human");
   });
 
   it("ships role prompts without planning-mode instructions", async () => {

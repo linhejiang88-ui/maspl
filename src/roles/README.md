@@ -74,6 +74,6 @@ runtime:
   requireUpstreamOutput: true
 ```
 
-运行：`maspl run -t <task> -g "<goal>" -r src/roles/agentroles/<preset>.yaml`。
+运行：`orel run -t <task> -g "<goal>" -r src/roles/agentroles/<preset>.yaml`。
 
 **纪律**：任务级约定（数据可见性、交付目录、验收线、预算口径）走 `-g` 目标文本 / `task.yaml`，或者用 `promptAppendFile` 写只含项目事实的薄片段；**不要复制整段角色 prompt**——那正是本目录要消灭的重复。
