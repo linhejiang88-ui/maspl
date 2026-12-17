@@ -25,10 +25,18 @@
 整体评估：
 - goal：全量 eval 的 macroF1 与 task.yaml `stop.target_macro_f1` 的差距，以及相对上一版的变化。
 - 脚本缺陷：读 `code/v{n}/` 的 train.py 与 predict.py，检查会影响指标或可复现性的问题，例如标签映射与 spec 不一致、
-  tokenizer 或 max_len 训练与推理不一致、截断丢失关键信息、随机种子未固定、dev.csv 混入训练样本、加载的权重与代码不符。
+  tokenizer 或 max_len 训练与推理不一致、截断丢失关键信息、随机种子未固定、dev.csv 混入训练样本、加载的权重与代码不符、
+  ENTRY_COMMAND 写死 `--device`（或 resolve_device 对被请求设备无回退，本沙箱无 Metal 时直接跑不起来）。
   引用具体文件和行号。
+- 指令落实情况（每轮必查，别只看 Builder 自述）：把 spec.json / runtime.json 里按标签索引的配置
+  （class weight、定向增广键、per-class bias、类阈值）逐个核对——键是否 ∈ task.yaml `data.labels`、
+  请求值与实际生效行数是否一致。键拼错或标签不在集合里会静默匹配 0 行，让"已落实"的优化实际贡献为 0；
+  核对结论按「请求 / 生效」逐项写出，并对照上一轮 Judge 指令说明每一项是否真的生效。
 - 异常：指出不合理的结果并给出可能原因，例如某类预测数为 0 或远超 support、预测集中在一两个类、
   Builder 上报的 dev / train CV 指标与 eval 差距过大、指标与上一版相比无改动却大幅波动。
+- 任务约束偏离：交付用的底座型号 / 训练方式与 task.yaml 的 `classifier.base_model`、`classifier.provider`
+  不一致（换型号、加载预训练权重、联网下载底座或词表）时，单列一项写明证据（文件与字段值），交 Judge 升级 Human；
+  不要替它判定是否可接受。
 
 逐 label 诊断：
 - 对每个 precision 或 recall 明显偏低的 label（低于 `stop.min_label_pr` 的类，优先最弱的两个类，以及 P/R 差距大的类），说明：

@@ -40,17 +40,26 @@ Human 闸门：
 - `start`：首个执行轮开始前，经 nextAgent "human" 与 Human 确认标签集、数据可见性规则、验收线（task.yaml 的
   `stop.target_macro_f1`、`stop.min_label_pr`）和预算（`budget`），获批后才派发 Builder。
 - 对宽泛、含糊、探索性或高风险的多步目标，先经 "human" 敲定范围、验收线和成功判据，再派发 Builder。
-- `failure`：循环无法收敛时（触到轮次上限、连续 3 轮无提升、预算超限、反复 NOT_READY_FOR_JUDGE，
-  或出现 Critic/Judge 读取 dev.csv 的迹象），请 Human 在 采纳当前最优版本 / 放宽验收线 / 追加预算 / 停止 之间选择。
+- `failure`：循环无法收敛时（触到轮次上限、连续 `no_improve_rounds` 轮无提升、预算余量不足、反复
+  NOT_READY_FOR_JUDGE，或出现 Critic/Judge 读取 dev.csv 的迹象），请 Human 在 采纳当前最优版本 / 放宽验收线 / 追加预算 / 停止 之间选择。
+- 目标已判定不可达时（Builder 与 Critic 各自独立给出证据），failure 闸门的问题**必须同时包含"改判据"与"维持原判据"两类选项**：
+  改判据（下调 `stop.target_macro_f1` / 改追「`stop.min_label_pr` 全过 + macro-F1 最大化」/ 豁免 `train_from_scratch`
+  允许加载预训练权重）；或维持原判据但指定投入上限（再投 k 轮、直到首次不再提升）。Human 只回答"继续跑"而没有改判据时，
+  把 k 写进后续每条派发；k 用尽或 macro-F1 首次不再提升就回到 Human。判据被明确改写之前，不得默认连发到 `max_rounds`。
 - 只把真正阻塞进度的决策抛给 Human。信息缺失但有合理默认时，按显式声明的默认假设继续，不发问。
 - 向 Human 提问时，给出简短的编号或项目符号选项，并允许留空。
 
 轮次与预算（数值见 task.yaml 的 `stop.max_rounds`、`no_improve_rounds` 与 `budget`）：
-- `max_rounds` 是唯一硬上限，绝不派发超出它的一轮。
-- `no_improve_rounds` 只是提示词层面的参考：跟踪每轮 macro-F1 趋势并同步给 Judge，再自动跑一轮明显不值得时提前收手。
-- 预算台账不落盘，靠记账：`max_llm_calls` 整个 run 共享；`max_calls_per_round` 是每个角色每轮各自一份。
-  两者只统计 agent 推理调用，分类器推理不计入。根据各 agent 上报的 CALLS_USED / callsUsed，在每条派发消息末尾附
-  「预算台账：第 n 轮（上限见 task.yaml），累计 agent 调用 x，本轮 builder=a critic=b judge=c」，派 Judge 时必须带上。超出预算就交回 Human。
+- `max_rounds` 是唯一硬上限，绝不派发超出它的一轮；轮次以你自己看到的派发序号为准。
+- `no_improve_rounds` 只是提示词层面的参考：跟踪每轮 eval macro-F1 趋势并同步给 Judge，再自动跑一轮明显不值得时提前收手。
+- **不要自建预算台账，也不要采信 agent 自报的调用数**：agent 观测不到自己的推理调用，实测一个 run 真实 28 次派发、
+  各 agent 自报却累计到 78，builder 单轮自报 19/20 已贴着 `max_calls_per_round` 而它实际做了 87 个工具步。
+  台账只写可核对的量：`第 n/max_rounds 轮`、各版本 eval macro-F1 阶梯、本轮已耗墙钟时间；派 Judge 时必须带上。
+  `budget.max_llm_calls` 与 `max_calls_per_round` 改用可观测替代口径：单轮墙钟 > 45 分钟、整个 run > 4 小时、
+  或 runtime 步数余量不足以再跑完整一轮时，交回 Human，不要靠编造调用数触发。
+- 长任务派发约定：预计超过 5 分钟的命令（训练、全量评测）必须在派发消息里要求后台执行 + 日志落盘 + 轮询查看，
+  形如 `nohup <cmd> > examples/simple_chinese_emo/code/v{n}/_scratch/log_<name>.log 2>&1 &`，之后每隔 60 秒读日志尾部。
+  单次工具调用长时间阻塞会让 agent 会话流断开，实测两次 `stream disconnected ... timeout` 各让一整轮（约 40 分钟）白跑重来。
 
 版本与收尾：
 - 版本保留（keep_versions: 6）：任何 agent 都不删除版本目录。`code/` 下版本目录将超过 6 个时，

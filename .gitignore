@@ -48,3 +48,6 @@ desktop.ini
 *.swp
 *.swo
 *~
+# AI code statistics files
+.kiro/codeAnalyse/**
+.kiro/scripts/post-commit
